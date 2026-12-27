@@ -64,20 +64,15 @@ pub fn endpoint(api_base: &str) -> Option<String> {
         return None;
     }
     let low = base.to_ascii_lowercase();
-    let local = low.starts_with("http://localhost")
-        && matches!(low.as_bytes().get("http://localhost".len()), None | Some(b':') | Some(b'/'))
-        || low.starts_with("http://127.0.0.1")
-            && matches!(low.as_bytes().get("http://127.0.0.1".len()), None | Some(b':') | Some(b'/'));
+    let local = low.starts_with("http://localhost") && matches!(low.as_bytes().get("http://localhost".len()), None | Some(b':') | Some(b'/'))
+        || low.starts_with("http://127.0.0.1") && matches!(low.as_bytes().get("http://127.0.0.1".len()), None | Some(b':') | Some(b'/'));
     if !low.starts_with("https://") && !local {
         return None;
     }
     if low.ends_with("/chat/completions") {
         return Some(base.to_string());
     }
-    let has_ver = base
-        .rsplit('/')
-        .next()
-        .is_some_and(|seg| seg.starts_with('v') && seg.len() >= 2 && seg.as_bytes()[1].is_ascii_digit());
+    let has_ver = base.rsplit('/').next().is_some_and(|seg| seg.starts_with('v') && seg.len() >= 2 && seg.as_bytes()[1].is_ascii_digit());
     if has_ver {
         Some(format!("{base}/chat/completions"))
     } else {
@@ -187,23 +182,14 @@ fn plan_from_value(obj: &Value, apps: &[AppEntry]) -> Result<VoicePlan, String> 
         "launch" => {
             let resolved = obj
                 .get("app")
-                .and_then(|v| {
-                    v.as_u64()
-                        .and_then(|i| apps.get(i as usize))
-                        .or_else(|| v.as_str().and_then(|s| resolve_app(s, apps)))
-                })
+                .and_then(|v| v.as_u64().and_then(|i| apps.get(i as usize)).or_else(|| v.as_str().and_then(|s| resolve_app(s, apps))))
                 .or_else(|| obj.get("name").and_then(Value::as_str).and_then(|s| resolve_app(s, apps)))
                 .or_else(|| obj.get("target").and_then(Value::as_str).and_then(|s| resolve_app(s, apps)));
             match resolved {
                 Some(a) => VoiceAction::Launch(a.id.clone()),
                 None => {
                     // If the model named a known web service not installed locally, fall back to its URL.
-                    let hint = obj
-                        .get("app")
-                        .and_then(Value::as_str)
-                        .or_else(|| obj.get("name").and_then(Value::as_str))
-                        .or_else(|| obj.get("target").and_then(Value::as_str))
-                        .unwrap_or("");
+                    let hint = obj.get("app").and_then(Value::as_str).or_else(|| obj.get("name").and_then(Value::as_str)).or_else(|| obj.get("target").and_then(Value::as_str)).unwrap_or("");
                     if let Some(url) = known_web_url(hint) {
                         VoiceAction::Url(url.into())
                     } else if !hint.is_empty() {
@@ -277,10 +263,8 @@ fn is_safe_url(u: &str) -> bool {
 /// Strip leading politeness / launch verbs in Chinese and English.
 fn strip_open_prefix(s: &str) -> String {
     let mut t = s.trim().trim_matches(|c: char| matches!(c, '。' | '，' | '！' | '？' | '.' | ',' | '!' | '?')).trim();
-    const PREFIXES: &[&str] = &[
-        "请帮我", "帮我", "麻烦帮我", "给我", "请", "打开一下", "开一下", "打开", "启动", "运行", "开启",
-        "please ", "can you ", "could you ", "open ", "launch ", "start ", "run ",
-    ];
+    const PREFIXES: &[&str] =
+        &["请帮我", "帮我", "麻烦帮我", "给我", "请", "打开一下", "开一下", "打开", "启动", "运行", "开启", "please ", "can you ", "could you ", "open ", "launch ", "start ", "run "];
     loop {
         let low = t.to_lowercase();
         let mut changed = false;
@@ -367,11 +351,7 @@ fn resolve_app<'a>(target: &str, apps: &'a [AppEntry]) -> Option<&'a AppEntry> {
     if let Some(exact) = apps.iter().find(|a| a.id.eq_ignore_ascii_case(target) || a.name.eq_ignore_ascii_case(target)) {
         return Some(exact);
     }
-    apps.iter()
-        .filter_map(|a| match_score(target, &a.name).map(|s| (s, a)))
-        .max_by_key(|x| x.0)
-        .filter(|(s, _)| *s >= 400)
-        .map(|(_, a)| a)
+    apps.iter().filter_map(|a| match_score(target, &a.name).map(|s| (s, a))).max_by_key(|x| x.0).filter(|(s, _)| *s >= 400).map(|(_, a)| a)
 }
 
 fn known_web_url(name: &str) -> Option<&'static str> {

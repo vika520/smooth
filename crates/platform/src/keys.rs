@@ -261,14 +261,7 @@ impl Machine {
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::Switch(self.shift)) };
         }
         // Alt+Space starts or cancels voice input.
-        if v == VK_SPACE
-            && self.alt
-            && !self.win
-            && !self.shift
-            && !(self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize])
-            && !on.switching
-            && on.voice
-        {
+        if v == VK_SPACE && self.alt && !self.win && !self.shift && !(self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) && !on.switching && on.voice {
             self.alt_kept = true;
             return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Voice) };
         }

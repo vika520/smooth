@@ -415,13 +415,7 @@ impl Default for Ai {
 }
 impl Default for VoiceCfg {
     fn default() -> Self {
-        Self {
-            shortcut: true,
-            api_base: "https://api.deepseek.com/v1".into(),
-            api_key: String::new(),
-            model: "deepseek-v4.1-flash".into(),
-            language: crate::i18n::AUTO.into(),
-        }
+        Self { shortcut: true, api_base: "https://api.deepseek.com/v1".into(), api_key: String::new(), model: "deepseek-v4.1-flash".into(), language: crate::i18n::AUTO.into() }
     }
 }
 impl Ai {

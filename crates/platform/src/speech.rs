@@ -90,23 +90,21 @@ fn run(id: u32, language: &str, post: &Post<Event>) -> std::result::Result<Optio
     // Stream live partial results to the pill while speaking.
     let live = post.clone();
     let token = recognizer
-        .HypothesisGenerated(&TypedEventHandler::<SpeechRecognizer, SpeechRecognitionHypothesisGeneratedEventArgs>::new(
-            move |_, args| {
-                if GEN.load(SeqCst) == id {
-                    if let Some(a) = args.as_ref() {
-                        if let Ok(h) = a.Hypothesis() {
-                            if let Ok(t) = h.Text() {
-                                let s = t.to_string();
-                                if !s.trim().is_empty() {
-                                    live(Event::Partial(s));
-                                }
+        .HypothesisGenerated(&TypedEventHandler::<SpeechRecognizer, SpeechRecognitionHypothesisGeneratedEventArgs>::new(move |_, args| {
+            if GEN.load(SeqCst) == id {
+                if let Some(a) = args.as_ref() {
+                    if let Ok(h) = a.Hypothesis() {
+                        if let Ok(t) = h.Text() {
+                            let s = t.to_string();
+                            if !s.trim().is_empty() {
+                                live(Event::Partial(s));
                             }
                         }
                     }
                 }
-                Ok(())
-            },
-        ))
+            }
+            Ok(())
+        }))
         .ok();
 
     let compiled = recognizer.CompileConstraintsAsync().map_err(|e| classify(&e))?.join().map_err(|e| classify(&e))?;
