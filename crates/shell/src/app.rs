@@ -2251,6 +2251,17 @@ impl App {
     // Voice commands.
 
     pub fn toggle_voice(&mut self) {
+        if let VoicePhase::Listening(partial) = &self.st.voice {
+            let spoken = partial.trim().to_string();
+            os::speech::cancel();
+            if !spoken.is_empty() {
+                self.dispatch_voice_text(spoken);
+                return;
+            }
+            self.st.voice = VoicePhase::Idle;
+            self.dirty |= topic::VOICE | topic::PILL;
+            return;
+        }
         if self.st.voice.active() {
             os::speech::cancel();
             self.st.voice = VoicePhase::Idle;
@@ -2264,6 +2275,21 @@ impl App {
         self.dirty |= topic::VOICE | topic::PILL;
         self.aside();
         os::speech::listen(self.st.cfg.voice.language.clone(), self.link.post(Msg::VoiceSpeech));
+    }
+
+    fn dispatch_voice_text(&mut self, text: String) {
+        let apps: Vec<smooth_core::voice::AppEntry> = self.st.apps.iter().map(|a| smooth_core::voice::AppEntry { id: a.id.clone(), name: a.name.clone() }).collect();
+        let use_llm = !self.st.cfg.voice.api_key.trim().is_empty() && smooth_core::voice::endpoint(&self.st.cfg.voice.api_base).is_some();
+        if use_llm {
+            self.st.voice = VoicePhase::Thinking(text.clone());
+            self.dirty |= topic::VOICE | topic::PILL;
+            jobs::voice_llm(&self.link, self.st.cfg.voice.clone(), text, apps);
+        } else {
+            self.st.voice = VoicePhase::Idle;
+            self.dirty |= topic::VOICE | topic::PILL;
+            let plan = smooth_core::voice::fallback_plan(&text, &apps);
+            self.execute_voice(&text, plan);
+        }
     }
 
     fn say_link(&mut self, title: &str, body: &str, link: &str) {
@@ -2299,24 +2325,11 @@ impl App {
                     Problem::PrivacyPolicy => self.say_link(tr("Turn on Windows speech recognition"), tr("Click to open Windows speech privacy settings"), "ms-settings:privacy-speech"),
                     Problem::Microphone => self.say_link(tr("Microphone unavailable"), tr("Click to check Windows microphone settings"), "ms-settings:privacy-microphone"),
                     Problem::LanguagePack => self.say_link(tr("Speech language pack missing"), tr("Click to open Windows speech settings"), "ms-settings:speech"),
-                    Problem::NoSpeech => self.say(tr("Did not hear anything"), tr("Speak right after clicking the microphone")),
+                    Problem::NoSpeech(detail) => self.say(tr("Did not hear anything"), &detail),
                     Problem::Other(e) => self.say(tr("Voice recognition failed"), &e),
                 }
             }
-            Event::Recognized(text) => {
-                let apps: Vec<smooth_core::voice::AppEntry> = self.st.apps.iter().map(|a| smooth_core::voice::AppEntry { id: a.id.clone(), name: a.name.clone() }).collect();
-                let use_llm = !self.st.cfg.voice.api_key.trim().is_empty() && smooth_core::voice::endpoint(&self.st.cfg.voice.api_base).is_some();
-                if use_llm {
-                    self.st.voice = VoicePhase::Thinking(text.clone());
-                    self.dirty |= topic::VOICE | topic::PILL;
-                    jobs::voice_llm(&self.link, self.st.cfg.voice.clone(), text, apps);
-                } else {
-                    self.st.voice = VoicePhase::Idle;
-                    self.dirty |= topic::VOICE | topic::PILL;
-                    let plan = smooth_core::voice::fallback_plan(&text, &apps);
-                    self.execute_voice(&text, plan);
-                }
-            }
+            Event::Recognized(text) => self.dispatch_voice_text(text),
         }
     }
 
