@@ -526,7 +526,7 @@ impl App {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
         }
-        let dance = self.visible && !self.game && playing && !self.motion.reduced && self.screens.iter().any(|s| s.has_wave());
+        let dance = self.visible && !self.game && playing && !self.motion.reduced && !self.st.voice.active() && self.screens.iter().any(|s| s.has_wave());
         let player = self.st.track.as_ref().filter(|_| dance).map(|t| t.app.clone());
         if player != self.listening {
             self.listening = player.clone();
@@ -1167,7 +1167,8 @@ impl App {
                 c.bar.icons.insert(id.clone(), path.clone());
             }),
             Msg::Picked(p) => self.picked(p),
-            Msg::VoiceSpeech(e) => self.voice_speech(e),
+            Msg::VoiceMic(e) => self.voice_mic(e),
+            Msg::VoiceText(res) => self.voice_text(res),
             Msg::VoicePlan(transcript, res) => self.voice_plan(transcript, res),
         }
     }
@@ -1744,6 +1745,9 @@ impl App {
                     (Field::Name, &c.general.name),
                     (Field::Font, &c.look.font),
                     (Field::Github, &c.feeds.github),
+                    (Field::VoiceSttBase, &c.voice.stt_base),
+                    (Field::VoiceSttKey, &c.voice.stt_key),
+                    (Field::VoiceSttModel, &c.voice.stt_model),
                     (Field::VoiceBase, &c.voice.api_base),
                     (Field::VoiceKey, &c.voice.api_key),
                     (Field::VoiceModel, &c.voice.model),
@@ -2228,7 +2232,7 @@ impl App {
     fn leave(&mut self) {
         self.screen_time();
         self.save();
-        os::speech::cancel();
+        audio::cancel_mic();
         audio::stop_listening();
         keys::stop();
         tray::stop();
@@ -2251,30 +2255,39 @@ impl App {
     // Voice commands.
 
     pub fn toggle_voice(&mut self) {
-        if let VoicePhase::Listening(partial) = &self.st.voice {
-            let spoken = partial.trim().to_string();
-            os::speech::cancel();
-            if !spoken.is_empty() {
-                self.dispatch_voice_text(spoken);
-                return;
-            }
-            self.st.voice = VoicePhase::Idle;
-            self.dirty |= topic::VOICE | topic::PILL;
+        if self.st.voice == VoicePhase::Listening {
+            audio::finish_mic();
             return;
         }
         if self.st.voice.active() {
-            os::speech::cancel();
-            self.st.voice = VoicePhase::Idle;
-            self.dirty |= topic::VOICE | topic::PILL;
+            self.cancel_voice();
+            return;
+        }
+        let stt_base = self.st.cfg.voice.stt_base.trim();
+        let is_local = stt_base.starts_with("http://localhost") || stt_base.starts_with("http://127.0.0.1");
+        let has_key = !self.st.cfg.voice.stt_key.trim().is_empty() || !self.st.cfg.voice.api_key.trim().is_empty();
+        if !is_local && !has_key {
+            self.open(What::Settings(Page::Voice), Some(self.here()), None);
+            self.say(tr("Enter your SiliconFlow API key first"), tr("Free SenseVoiceSmall on SiliconFlow; empty reuses LLM key"));
             return;
         }
         if self.st.apps.is_empty() {
             self.refresh_apps();
         }
-        self.st.voice = VoicePhase::Listening(String::new());
+        self.st.voice = VoicePhase::Listening;
         self.dirty |= topic::VOICE | topic::PILL;
         self.aside();
-        os::speech::listen(self.st.cfg.voice.language.clone(), self.link.post(Msg::VoiceSpeech));
+        audio::start_mic(self.link.post(Msg::VoiceMic));
+    }
+
+    pub fn cancel_voice(&mut self) {
+        audio::cancel_mic();
+        self.st.voice = VoicePhase::Idle;
+        self.st.levels = [0.0; os::audio::BANDS];
+        for s in &self.screens {
+            s.levels(&[0.0; 5], Duration::from_millis(120));
+        }
+        self.dirty |= topic::VOICE | topic::PILL;
     }
 
     fn dispatch_voice_text(&mut self, text: String) {
@@ -2300,36 +2313,65 @@ impl App {
         }
     }
 
-    fn voice_speech(&mut self, ev: os::speech::Event) {
-        use os::speech::{Event, Problem};
+    fn voice_mic(&mut self, ev: os::audio::MicEvent) {
+        use os::audio::MicEvent;
         match ev {
-            Event::Listening => {
-                if self.st.voice.active() {
+            MicEvent::Levels(v) => {
+                if self.st.voice != VoicePhase::Listening {
+                    return;
+                }
+                self.st.levels = v;
+                let flat = v == [0.0; os::audio::BANDS];
+                for s in self.screens.iter().filter(|s| flat || s.has_wave()) {
+                    s.levels(&v, Duration::from_millis(60));
+                }
+            }
+            MicEvent::Captured { pcm, sample_rate } => {
+                if self.st.voice != VoicePhase::Listening {
+                    return;
+                }
+                self.st.voice = VoicePhase::Transcribing;
+                self.dirty |= topic::VOICE | topic::PILL;
+                jobs::voice_stt(&self.link, self.st.cfg.voice.clone(), pcm, sample_rate);
+            }
+            MicEvent::Empty => {
+                if self.st.voice != VoicePhase::Listening {
+                    return;
+                }
+                self.st.voice = VoicePhase::Idle;
+                self.dirty |= topic::VOICE | topic::PILL;
+                self.say_link(tr("Did not hear anything"), tr("Click to check Windows microphone settings"), "ms-settings:sound");
+            }
+            MicEvent::Cancelled => {
+                if self.st.voice == VoicePhase::Listening {
+                    self.st.voice = VoicePhase::Idle;
                     self.dirty |= topic::VOICE | topic::PILL;
                 }
             }
-            Event::Partial(text) => {
-                if matches!(self.st.voice, VoicePhase::Listening(_)) {
-                    self.st.voice = VoicePhase::Listening(text);
-                    self.dirty |= topic::VOICE | topic::PILL;
-                }
-            }
-            Event::Cancelled => {
+            MicEvent::Error(e) => {
                 self.st.voice = VoicePhase::Idle;
                 self.dirty |= topic::VOICE | topic::PILL;
+                self.say_link(tr("Microphone unavailable"), &e, "ms-settings:privacy-microphone");
             }
-            Event::Error(p) => {
+        }
+    }
+
+    fn voice_text(&mut self, res: std::result::Result<String, String>) {
+        if self.st.voice != VoicePhase::Transcribing {
+            return;
+        }
+        match res {
+            Ok(text) if !text.trim().is_empty() => self.dispatch_voice_text(text),
+            Ok(_) => {
                 self.st.voice = VoicePhase::Idle;
                 self.dirty |= topic::VOICE | topic::PILL;
-                match p {
-                    Problem::PrivacyPolicy => self.say_link(tr("Turn on Windows speech recognition"), tr("Click to open Windows speech privacy settings"), "ms-settings:privacy-speech"),
-                    Problem::Microphone => self.say_link(tr("Microphone unavailable"), tr("Click to check Windows microphone settings"), "ms-settings:privacy-microphone"),
-                    Problem::LanguagePack => self.say_link(tr("Speech language pack missing"), tr("Click to open Windows speech settings"), "ms-settings:speech"),
-                    Problem::NoSpeech(detail) => self.say(tr("Did not hear anything"), &detail),
-                    Problem::Other(e) => self.say(tr("Voice recognition failed"), &e),
-                }
+                self.say(tr("Did not hear anything"), tr("Speak right after clicking the microphone"));
             }
-            Event::Recognized(text) => self.dispatch_voice_text(text),
+            Err(e) => {
+                self.st.voice = VoicePhase::Idle;
+                self.dirty |= topic::VOICE | topic::PILL;
+                self.say(tr("Voice recognition failed"), &e);
+            }
         }
     }
 

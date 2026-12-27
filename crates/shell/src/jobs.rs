@@ -69,8 +69,10 @@ pub enum Msg {
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
-    /// Windows speech recognition progress or final utterance.
-    VoiceSpeech(os::speech::Event),
+    /// Live microphone levels or captured audio from WASAPI.
+    VoiceMic(os::audio::MicEvent),
+    /// Transcribed text returned from speech-to-text.
+    VoiceText(Result<String, String>),
     /// Parsed action from the LLM for the given spoken transcript.
     VoicePlan(String, Result<smooth_core::voice::VoicePlan, String>),
 }
@@ -539,6 +541,28 @@ pub fn choose_icon(link: &Link, id: String) {
         if let Some(p) = crate::pick::file() {
             link.send(Msg::ChosenIcon(id, p));
         }
+    });
+}
+
+/// Upload captured PCM audio as 16 kHz WAV to an OpenAI-compatible STT endpoint (e.g. SiliconFlow).
+pub fn voice_stt(link: &Link, cfg: smooth_core::config::VoiceCfg, pcm: Vec<f32>, sample_rate: u32) {
+    let link = link.clone();
+    thread("voice-stt", move || {
+        let result = (|| -> Result<String, String> {
+            let url = smooth_core::voice::stt_endpoint(&cfg.stt_base).ok_or_else(|| "Invalid STT API URL (must use https:// or http://localhost)".to_string())?;
+            let key = if !cfg.stt_key.trim().is_empty() { cfg.stt_key.trim() } else { cfg.api_key.trim() };
+            let wav = smooth_core::voice::encode_wav_16k(&pcm, sample_rate);
+            let (ct, body) = smooth_core::voice::build_stt_multipart(&cfg.stt_model, &wav);
+            let (code, resp) = os::web::post_raw(&url, key, &ct, &body).map_err(|e| format!("Network error: {}", e.message()))?;
+            if code >= 400 {
+                if let Err(msg) = smooth_core::voice::parse_stt_response(&resp) {
+                    return Err(format!("HTTP {code}: {msg}"));
+                }
+                return Err(format!("HTTP {code}"));
+            }
+            smooth_core::voice::parse_stt_response(&resp)
+        })();
+        link.send(Msg::VoiceText(result));
     });
 }
 

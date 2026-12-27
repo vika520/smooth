@@ -376,24 +376,17 @@ fn rows(l: &mut List, p: Page) {
             let on = cfg.bar.order.contains(&Island::Voice);
             l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Voice) } else { c.bar.order.push(Island::Voice) })));
             l.toggle("Alt+Space", tr("Start or stop voice input from anywhere"), cfg.voice.shortcut, |c| c.voice.shortcut ^= true);
+            l.section(tr("Speech-to-text (SiliconFlow)"));
+            l.field(tr("STT API URL"), tr("Supports SiliconFlow, OpenAI Whisper and local servers"), Field::VoiceSttBase, "https://api.siliconflow.cn/v1");
+            l.field(tr("STT API key"), tr("Free SenseVoiceSmall on SiliconFlow; empty reuses LLM key"), Field::VoiceSttKey, "sk-…");
+            l.field(tr("STT model"), "", Field::VoiceSttModel, "FunAudioLLM/SenseVoiceSmall");
+            l.button("SiliconFlow", tr("Get a free API key for FunAudioLLM/SenseVoiceSmall"), tr("Open"), Act::Url("https://cloud.siliconflow.cn/account/ak".into()));
             l.section(tr("Model (OpenAI-compatible)"));
             l.field(tr("API URL"), tr("Supports DeepSeek and any OpenAI-compatible endpoint"), Field::VoiceBase, "https://api.deepseek.com/v1");
             l.field(tr("API key"), tr("Stored locally in config.toml; empty uses local matching"), Field::VoiceKey, "sk-…");
             l.field(tr("Model"), "", Field::VoiceModel, "deepseek-v4.1-flash");
-            l.section(tr("Speech recognition"));
-            let lang = cfg.voice.language.as_str();
-            let pick_lang = |tag: &'static str| -> Change { Rc::new(move |c: &mut Config| c.voice.language = tag.into()) };
-            l.pick(
-                tr("Speech language"),
-                tr("Uses Windows built-in speech recognition"),
-                &[
-                    (tr("Auto"), lang.eq_ignore_ascii_case("auto"), pick_lang("auto")),
-                    ("中文", lang.eq_ignore_ascii_case("zh-CN"), pick_lang("zh-CN")),
-                    ("English", lang.eq_ignore_ascii_case("en-US"), pick_lang("en-US")),
-                ],
-            );
-            l.button(tr("Windows speech privacy"), tr("Allow online speech recognition in Windows"), tr("Open settings"), Act::Url("ms-settings:privacy-speech".into()));
-            l.button(tr("Windows speech settings"), tr("Manage installed speech languages"), tr("Open settings"), Act::Url("ms-settings:speech".into()));
+            l.section(tr("Microphone"));
+            l.button(tr("Windows sound settings"), tr("Choose your default microphone and input volume"), tr("Open settings"), Act::Url("ms-settings:sound".into()));
             l.note(tr("Right-click the microphone button on the bar to open this page. Without an API key, Smooth still matches installed apps and timers locally."));
         }
         Page::Ai => {

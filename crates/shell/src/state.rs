@@ -117,6 +117,9 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    VoiceSttBase,
+    VoiceSttKey,
+    VoiceSttModel,
     VoiceBase,
     VoiceKey,
     VoiceModel,
@@ -235,6 +238,7 @@ pub enum Act {
     Update,
     ColorPicker,
     Voice,
+    VoiceCancel,
     Quit,
     RestartExplorer,
 }
@@ -339,8 +343,10 @@ pub struct Shot {
 pub enum VoicePhase {
     #[default]
     Idle,
-    /// Listening to the microphone, with optional live partial transcript.
-    Listening(String),
+    /// Recording microphone audio with live sound wave.
+    Listening,
+    /// Uploading recorded audio to speech-to-text.
+    Transcribing,
     /// Sending the recognised transcript to the LLM.
     Thinking(String),
 }

@@ -2,7 +2,7 @@
 #![allow(non_snake_case)] // for `IPolicyConfig`, whose names are not ours
 use crate::util::{process_path, take};
 use crate::Post;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
 use windows::core::*;
@@ -359,6 +359,153 @@ pub fn listen(app: String, post: Post<[f32; BANDS]>) {
 }
 pub fn stop_listening() {
     LISTENING.fetch_add(1, Relaxed);
+}
+
+/// Live events from direct WASAPI microphone recording for voice commands.
+#[derive(Clone, Debug)]
+pub enum MicEvent {
+    Levels([f32; BANDS]),
+    Captured { pcm: Vec<f32>, sample_rate: u32 },
+    Empty,
+    Cancelled,
+    Error(String),
+}
+
+static MIC_GEN: AtomicU32 = AtomicU32::new(0);
+/// 0 = recording, 1 = finish and submit, 2 = cancel.
+static MIC_STOP: AtomicU8 = AtomicU8::new(0);
+
+/// Start recording from the default microphone with live 5-band levels and trailing-silence auto-stop.
+pub fn start_mic(post: Post<MicEvent>) {
+    let me = MIC_GEN.fetch_add(1, Relaxed) + 1;
+    MIC_STOP.store(0, Relaxed);
+    crate::util::thread("mic", move || {
+        if let Err(e) = record_mic(me, &post) {
+            if MIC_GEN.load(Relaxed) == me && MIC_STOP.load(Relaxed) != 2 {
+                post(MicEvent::Error(e.message()));
+            }
+        }
+    });
+}
+/// Stop recording and submit whatever has been spoken so far.
+pub fn finish_mic() {
+    MIC_STOP.store(1, Relaxed);
+}
+/// Abort recording without submitting.
+pub fn cancel_mic() {
+    MIC_GEN.fetch_add(1, Relaxed);
+    MIC_STOP.store(2, Relaxed);
+}
+
+fn record_mic(me: u32, post: &Post<MicEvent>) -> Result<()> {
+    unsafe {
+        let e = enumerator()?;
+        let d = e.GetDefaultAudioEndpoint(eCapture, eConsole).or_else(|_| e.GetDefaultAudioEndpoint(eCapture, eCommunications))?;
+        let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
+        let f = c.GetMixFormat()?;
+        let (channels, rate, bits) = ((*f).nChannels as usize, (*f).nSamplesPerSec, (*f).wBitsPerSample);
+        let r = c.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2_000_000, 0, f, None);
+        CoTaskMemFree(Some(f as _));
+        r?;
+        if channels == 0 || !matches!(bits, 16 | 32) {
+            return Err(Error::new(windows::Win32::Foundation::E_FAIL, format!("Unsupported mic format: {bits}-bit {channels}ch")));
+        }
+        let cap: IAudioCaptureClient = c.GetService()?;
+        c.Start()?;
+
+        let mut pcm: Vec<f32> = Vec::with_capacity(rate as usize * 6);
+        let mut ring = vec![0f32; N];
+        let mut at = 0usize;
+        let mut dance = Dance::default();
+        let mut floor = 0.004f32;
+        let mut heard = false;
+        let mut speech_start: Option<usize> = None;
+        let mut speech_end: usize = 0;
+        let mut silent_ms: u32 = 0;
+        let mut elapsed_ms: u32 = 0;
+
+        while MIC_GEN.load(Relaxed) == me && MIC_STOP.load(Relaxed) == 0 && elapsed_ms < 15_000 {
+            std::thread::sleep(Duration::from_millis(33));
+            elapsed_ms += 33;
+            if MIC_GEN.load(Relaxed) != me || MIC_STOP.load(Relaxed) != 0 {
+                break;
+            }
+            let mut sum_sq = 0.0f32;
+            let mut count = 0usize;
+            while cap.GetNextPacketSize()? > 0 {
+                let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
+                cap.GetBuffer(&mut p, &mut n, &mut flags, None, None)?;
+                let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null();
+                for i in 0..n as usize {
+                    let s = if silent {
+                        0.0
+                    } else if bits == 32 {
+                        (0..channels).map(|k| *(p as *const f32).add(i * channels + k)).sum::<f32>() / channels as f32
+                    } else {
+                        (0..channels).map(|k| *(p as *const i16).add(i * channels + k) as f32 / 32768.0).sum::<f32>() / channels as f32
+                    };
+                    pcm.push(s);
+                    ring[at] = s;
+                    at = (at + 1) % N;
+                    sum_sq += s * s;
+                    count += 1;
+                }
+                cap.ReleaseBuffer(n)?;
+            }
+            let rms = if count > 0 { (sum_sq / count as f32).sqrt() } else { 0.0 };
+            if !heard && elapsed_ms <= 260 {
+                floor = (floor * 0.7 + rms * 0.3).clamp(0.002, 0.03);
+            }
+            let threshold = (floor * 2.5).max(0.008);
+            if rms > threshold {
+                if !heard {
+                    heard = true;
+                    speech_start = Some(pcm.len().saturating_sub(count + (rate as usize / 3)));
+                }
+                speech_end = pcm.len();
+                silent_ms = 0;
+            } else if heard {
+                silent_ms += 33;
+            } else if elapsed_ms >= 7_000 {
+                break;
+            }
+            let mut db = if count > 0 && rms > 1e-5 { bands(&ring, at, rate as f32) } else { [SILENCE; BANDS] };
+            for v in &mut db {
+                if *v > SILENCE + 1.0 {
+                    *v += 12.0;
+                }
+            }
+            if let Some(levels) = dance.step(db) {
+                if MIC_GEN.load(Relaxed) == me && MIC_STOP.load(Relaxed) == 0 {
+                    post(MicEvent::Levels(levels));
+                }
+            }
+            if heard && silent_ms >= 1_350 {
+                break;
+            }
+        }
+        let _ = c.Stop();
+        post(MicEvent::Levels([0.0; BANDS]));
+
+        if MIC_GEN.load(Relaxed) != me || MIC_STOP.load(Relaxed) == 2 {
+            post(MicEvent::Cancelled);
+            return Ok(());
+        }
+        let manual = MIC_STOP.load(Relaxed) == 1;
+        let min_samples = (rate as usize) / 4;
+        if pcm.len() < min_samples || (!heard && !manual) {
+            post(MicEvent::Empty);
+            return Ok(());
+        }
+        let trimmed = if let Some(start) = speech_start {
+            let end = (speech_end + (rate as usize / 3)).min(pcm.len());
+            if end > start { pcm[start..end].to_vec() } else { pcm }
+        } else {
+            pcm
+        };
+        post(MicEvent::Captured { pcm: trimmed, sample_rate: rate });
+        Ok(())
+    }
 }
 
 /// The output that `app` plays on. Many players hide behind a name that says nothing, and then it is the usual output,

@@ -56,19 +56,21 @@ pub struct VoicePlan {
     pub reply: String,
 }
 
+fn allowed_url(base: &str) -> bool {
+    let low = base.to_ascii_lowercase();
+    let local = low.starts_with("http://localhost") && matches!(low.as_bytes().get("http://localhost".len()), None | Some(b':') | Some(b'/'))
+        || low.starts_with("http://127.0.0.1") && matches!(low.as_bytes().get("http://127.0.0.1".len()), None | Some(b':') | Some(b'/'));
+    low.starts_with("https://") || local
+}
+
 /// Normalise an OpenAI-compatible base URL into a `/chat/completions` endpoint.
 /// Allows `https://` for any host and `http://` only for `localhost` / `127.0.0.1`.
 pub fn endpoint(api_base: &str) -> Option<String> {
     let base = api_base.trim().trim_end_matches('/');
-    if base.is_empty() {
+    if base.is_empty() || !allowed_url(base) {
         return None;
     }
     let low = base.to_ascii_lowercase();
-    let local = low.starts_with("http://localhost") && matches!(low.as_bytes().get("http://localhost".len()), None | Some(b':') | Some(b'/'))
-        || low.starts_with("http://127.0.0.1") && matches!(low.as_bytes().get("http://127.0.0.1".len()), None | Some(b':') | Some(b'/'));
-    if !low.starts_with("https://") && !local {
-        return None;
-    }
     if low.ends_with("/chat/completions") {
         return Some(base.to_string());
     }
@@ -78,6 +80,114 @@ pub fn endpoint(api_base: &str) -> Option<String> {
     } else {
         Some(format!("{base}/v1/chat/completions"))
     }
+}
+
+/// Normalise an OpenAI-compatible STT base URL into an `/audio/transcriptions` endpoint.
+pub fn stt_endpoint(stt_base: &str) -> Option<String> {
+    let base = stt_base.trim().trim_end_matches('/');
+    if base.is_empty() || !allowed_url(base) {
+        return None;
+    }
+    let low = base.to_ascii_lowercase();
+    if low.ends_with("/audio/transcriptions") {
+        return Some(base.to_string());
+    }
+    let has_ver = base.rsplit('/').next().is_some_and(|seg| seg.starts_with('v') && seg.len() >= 2 && seg.as_bytes()[1].is_ascii_digit());
+    if has_ver {
+        Some(format!("{base}/audio/transcriptions"))
+    } else {
+        Some(format!("{base}/v1/audio/transcriptions"))
+    }
+}
+
+/// Resample mono `f32` audio to 16 kHz 16-bit PCM WAV, applying automatic gain for quiet microphones.
+pub fn encode_wav_16k(samples: &[f32], src_rate: u32) -> Vec<u8> {
+    const DST_RATE: u32 = 16_000;
+    let src_rate = src_rate.max(1);
+    let out_len = if samples.is_empty() { 0 } else { ((samples.len() as u64 * DST_RATE as u64) / src_rate as u64).max(1) as usize };
+    let mut mono = Vec::with_capacity(out_len);
+    if src_rate == DST_RATE {
+        mono.extend_from_slice(samples);
+    } else {
+        let ratio = src_rate as f64 / DST_RATE as f64;
+        for i in 0..out_len {
+            let pos = i as f64 * ratio;
+            let idx = (pos as usize).min(samples.len().saturating_sub(1));
+            let next = (idx + 1).min(samples.len().saturating_sub(1));
+            let frac = (pos - idx as f64) as f32;
+            mono.push(samples[idx] * (1.0 - frac) + samples[next] * frac);
+        }
+    }
+    // Gentle automatic gain normalisation so quiet microphones (e.g. peak 0.03) become crisp speech.
+    let peak = mono.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+    let gain = if peak > 0.004 && peak < 0.75 { (0.85 / peak).min(12.0) } else { 1.0 };
+    let data_bytes = (mono.len() * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&DST_RATE.to_le_bytes());
+    wav.extend_from_slice(&(DST_RATE * 2).to_le_bytes()); // byte rate
+    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for s in mono {
+        let v = (s * gain).clamp(-1.0, 1.0);
+        wav.extend_from_slice(&((v * 32767.0).round() as i16).to_le_bytes());
+    }
+    wav
+}
+
+/// Build an OpenAI/SiliconFlow `multipart/form-data` body for `/audio/transcriptions`.
+/// Returns `(content_type_header_value, body_bytes)`.
+pub fn build_stt_multipart(model: &str, wav: &[u8]) -> (String, Vec<u8>) {
+    const BOUNDARY: &str = "----SmoothVoiceBoundary9a4f2c";
+    let model = if model.trim().is_empty() { "FunAudioLLM/SenseVoiceSmall" } else { model.trim() };
+    let mut body = Vec::with_capacity(wav.len() + 512);
+    body.extend_from_slice(format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n").as_bytes());
+    body.extend_from_slice(format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
+    body.extend_from_slice(wav);
+    body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={BOUNDARY}"), body)
+}
+
+/// Strip SenseVoice-style special tokens like `<|zh|><|NEUTRAL|><|Speech|>` from transcription text.
+fn strip_stt_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find("<|") {
+        out.push_str(&rest[..start]);
+        match rest[start + 2..].find("|>") {
+            Some(end) => rest = &rest[start + 2 + end + 2..],
+            None => {
+                out.push_str(&rest[start..]);
+                return out;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+/// Parse an OpenAI/SiliconFlow `/audio/transcriptions` JSON response.
+pub fn parse_stt_response(body: &str) -> Result<String, String> {
+    let root: Value = serde_json::from_str(body).map_err(|_| "Invalid JSON from STT service".to_string())?;
+    if let Some(err) = root.get("error") {
+        let msg = err.get("message").and_then(Value::as_str).or_else(|| err.as_str()).unwrap_or("STT request failed");
+        return Err(msg.to_string());
+    }
+    if let Some(text) = root.get("text").and_then(Value::as_str) {
+        return Ok(strip_stt_tags(text));
+    }
+    if let Some(msg) = root.get("message").and_then(Value::as_str) {
+        return Err(msg.to_string());
+    }
+    Err("Empty transcription response".to_string())
 }
 
 /// Pick up to `max` apps to include in the prompt, prioritising ones that match the spoken text.
@@ -501,5 +611,28 @@ mod tests {
         let user = v["messages"][1]["content"].as_str().unwrap();
         assert!(user.contains("0: 抖音"));
         assert!(user.contains("打开抖音"));
+    }
+
+    #[test]
+    fn stt_endpoints_wav_and_response_work() {
+        assert_eq!(stt_endpoint("https://api.siliconflow.cn/v1").as_deref(), Some("https://api.siliconflow.cn/v1/audio/transcriptions"));
+        assert_eq!(stt_endpoint("https://api.siliconflow.cn").as_deref(), Some("https://api.siliconflow.cn/v1/audio/transcriptions"));
+        assert_eq!(stt_endpoint("http://127.0.0.1:8080/v1").as_deref(), Some("http://127.0.0.1:8080/v1/audio/transcriptions"));
+        assert_eq!(stt_endpoint("http://example.com/v1"), None);
+
+        // 0.1s quiet sine at 48 kHz -> 1600 samples at 16 kHz, boosted cleanly.
+        let src: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.05).collect();
+        let wav = encode_wav_16k(&src, 48_000);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(wav.len(), 44 + 1600 * 2);
+
+        let (ct, body) = build_stt_multipart("FunAudioLLM/SenseVoiceSmall", &wav);
+        assert!(ct.starts_with("multipart/form-data; boundary="));
+        assert!(body.windows(b"FunAudioLLM/SenseVoiceSmall".len()).any(|w| w == b"FunAudioLLM/SenseVoiceSmall"));
+
+        let parsed = parse_stt_response(r#"{"text":"<|zh|><|NEUTRAL|><|Speech|>打开抖音"}"#).unwrap();
+        assert_eq!(parsed, "打开抖音");
+        assert_eq!(parse_stt_response(r#"{"message":"Invalid token"}"#).unwrap_err(), "Invalid token");
     }
 }

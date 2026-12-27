@@ -80,7 +80,8 @@ pub fn draw(ui: &mut Ui, i: Island) {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
             Island::ShowDesktop => Some(s.label.clone()),
             Island::Voice => Some(match st.voice {
-                VoicePhase::Listening(_) => tr("Listening… Click to cancel").into(),
+                VoicePhase::Listening => tr("Listening… Click to finish").into(),
+                VoicePhase::Transcribing => tr("Transcribing…").into(),
                 VoicePhase::Thinking(_) => tr("Thinking…").into(),
                 VoicePhase::Idle => tr("Voice command (Alt+Space)").into(),
             }),
@@ -276,11 +277,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Tray => return tray(f, st, ctx),
         Island::Voice => {
             return f.add(H, |ui, r| match &st.voice {
-                VoicePhase::Listening(_) => {
+                VoicePhase::Listening => {
                     ui.p.circle(r.cx(), r.cy(), 14.0, c.warn.alpha(0.24));
                     ui.p.icon(g::MIC, r, 17.0, c.warn);
                 }
-                VoicePhase::Thinking(_) => {
+                VoicePhase::Transcribing | VoicePhase::Thinking(_) => {
                     ui.p.circle(r.cx(), r.cy(), 14.0, c.accent.alpha(0.24));
                     ui.p.icon(g::MIC, r, 17.0, c.accent);
                 }
@@ -576,21 +577,35 @@ fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
     match st.pill() {
         Pill::Voice => match &st.voice {
-            VoicePhase::Listening(partial) => {
+            VoicePhase::Listening => {
                 f.gap(14.0);
                 f.add(26.0, |ui, r| {
                     ui.p.circle(r.cx(), r.cy(), 12.0, c.warn.alpha(0.22));
                     ui.p.icon(g::MIC, r, 14.0, c.warn);
                 });
                 f.gap(10.0);
-                let shown = if partial.trim().is_empty() { tr("Listening…") } else { partial.as_str() };
-                let w = f.sh.measure(shown, 13.0, 600, None).0.clamp(70.0, 260.0).ceil() + 2.0;
+                let shown = tr("Listening…");
+                let w = f.sh.measure(shown, 13.0, 600, None).0.ceil() + 2.0;
                 f.add(w, |ui, r| ui.text(shown, r, 13.0, 600, c.text));
-                f.gap(8.0);
+                f.gap(12.0);
+                f.add(28.0, |ui, r| ui.out.wave = Some((r.center(28.0, 20.0), c.warn)));
+                f.gap(10.0);
                 f.add(28.0, |ui, r| {
-                    ui.icon_button(r.center(26.0, 26.0), g::CLOSE, tr("Close"), Act::Voice);
+                    ui.icon_button(r.center(26.0, 26.0), g::CLOSE, tr("Close"), Act::VoiceCancel);
                 });
                 f.gap(10.0);
+            }
+            VoicePhase::Transcribing => {
+                f.gap(14.0);
+                f.add(26.0, |ui, r| {
+                    ui.p.circle(r.cx(), r.cy(), 12.0, c.accent.alpha(0.22));
+                    ui.p.icon(g::MIC, r, 14.0, c.accent);
+                });
+                f.gap(10.0);
+                let title = tr("Transcribing…");
+                let w = f.sh.measure(title, 13.0, 600, None).0.ceil() + 2.0;
+                f.add(w, |ui, r| ui.text(title, r, 13.0, 600, c.text));
+                f.gap(16.0);
             }
             VoicePhase::Thinking(text) => {
                 f.gap(14.0);

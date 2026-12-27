@@ -84,6 +84,12 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
 /// POST a UTF-8 JSON body to an `https://` URL (or `http://localhost` / `http://127.0.0.1`),
 /// returning `(http_status, response_body)`.
 pub fn post_json(url: &str, bearer: &str, body: &[u8]) -> Result<(u32, String)> {
+    post_raw(url, bearer, "application/json; charset=utf-8", body)
+}
+
+/// POST a raw body with an explicit `Content-Type` (e.g. `multipart/form-data; boundary=...`)
+/// to an `https://` URL (or `http://localhost` / `http://127.0.0.1`), returning `(http_status, response_body)`.
+pub fn post_raw(url: &str, bearer: &str, content_type: &str, body: &[u8]) -> Result<(u32, String)> {
     unsafe {
         let wide: Vec<u16> = url.encode_utf16().collect();
         if wide.is_empty() {
@@ -102,11 +108,11 @@ pub fn post_json(url: &str, bearer: &str, body: &[u8]) -> Result<(u32, String)> 
         let path = HSTRING::from_wide(&request_path(&wide[after..]));
         let agent = HSTRING::from(concat!("Smooth/", env!("CARGO_PKG_VERSION")));
         let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
-        WinHttpSetTimeouts(s.0, 5000, 8000, 10000, 30000)?;
+        WinHttpSetTimeouts(s.0, 5000, 8000, 15000, 30000)?;
         let c = Handle::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
         let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
         let r = Handle::new(WinHttpOpenRequest(c.0, w!("POST"), &path, None, None, std::ptr::null(), flags))?;
-        let mut hdr = String::from("Content-Type: application/json; charset=utf-8\r\n");
+        let mut hdr = format!("Content-Type: {content_type}\r\n");
         let bearer = bearer.trim();
         if !bearer.is_empty() {
             hdr.push_str("Authorization: Bearer ");

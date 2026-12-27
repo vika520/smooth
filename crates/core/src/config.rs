@@ -310,14 +310,18 @@ pub struct Ai {
 pub struct VoiceCfg {
     /// Global shortcut (Alt+Space) starts or stops voice input.
     pub shortcut: bool,
-    /// OpenAI-compatible API base URL or full `/chat/completions` URL.
+    /// OpenAI-compatible speech-to-text API base URL (default: SiliconFlow).
+    pub stt_base: String,
+    /// API key for speech-to-text; when empty, falls back to `api_key`.
+    pub stt_key: String,
+    /// Speech-to-text model id, e.g. `FunAudioLLM/SenseVoiceSmall`.
+    pub stt_model: String,
+    /// OpenAI-compatible LLM API base URL or full `/chat/completions` URL.
     pub api_base: String,
     /// API key for the LLM provider.
     pub api_key: String,
-    /// Model id, e.g. `deepseek-v4.1-flash`.
+    /// LLM model id, e.g. `deepseek-v4.1-flash`.
     pub model: String,
-    /// Speech recognition language tag (`auto`, `zh-CN`, `en-US`, …).
-    pub language: String,
 }
 
 impl Default for General {
@@ -415,7 +419,15 @@ impl Default for Ai {
 }
 impl Default for VoiceCfg {
     fn default() -> Self {
-        Self { shortcut: true, api_base: "https://api.deepseek.com/v1".into(), api_key: String::new(), model: "deepseek-v4.1-flash".into(), language: crate::i18n::AUTO.into() }
+        Self {
+            shortcut: true,
+            stt_base: "https://api.siliconflow.cn/v1".into(),
+            stt_key: String::new(),
+            stt_model: "FunAudioLLM/SenseVoiceSmall".into(),
+            api_base: "https://api.deepseek.com/v1".into(),
+            api_key: String::new(),
+            model: "deepseek-v4.1-flash".into(),
+        }
     }
 }
 impl Ai {
@@ -586,9 +598,10 @@ mod tests {
     fn voice_config_round_trip() {
         let mut c = Config::default();
         assert!(c.bar.order.contains(&Island::Voice));
+        assert_eq!(c.voice.stt_model, "FunAudioLLM/SenseVoiceSmall");
         assert_eq!(c.voice.model, "deepseek-v4.1-flash");
+        c.voice.stt_key = "sk-stt".into();
         c.voice.api_key = "sk-test".into();
-        c.voice.language = "zh-CN".into();
         c.voice.shortcut = false;
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
