@@ -26,6 +26,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
+        Page::Voice => (g::MIC, tr("Voice")),
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
@@ -191,6 +192,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
+        Island::Voice => tr("Voice"),
         Island::ShowDesktop => tr("Show desktop"),
     }
 }
@@ -356,6 +358,7 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + V", tr("What you copied")),
                 ("Win + Ctrl + V", tr("Sound")),
                 ("Alt + Tab", tr("Switch windows")),
+                ("Alt + Space", tr("Voice command")),
                 ("Ctrl + ↵", tr("Open a result as administrator")),
                 ("Esc", tr("Close")),
             ] {
@@ -367,6 +370,31 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
+        }
+        Page::Voice => {
+            l.section(tr("Voice command"));
+            let on = cfg.bar.order.contains(&Island::Voice);
+            l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Voice) } else { c.bar.order.push(Island::Voice) })));
+            l.toggle("Alt+Space", tr("Start or stop voice input from anywhere"), cfg.voice.shortcut, |c| c.voice.shortcut ^= true);
+            l.section(tr("Model (OpenAI-compatible)"));
+            l.field(tr("API URL"), tr("Supports DeepSeek and any OpenAI-compatible endpoint"), Field::VoiceBase, "https://api.deepseek.com/v1");
+            l.field(tr("API key"), tr("Stored locally in config.toml; empty uses local matching"), Field::VoiceKey, "sk-…");
+            l.field(tr("Model"), "", Field::VoiceModel, "deepseek-v4.1-flash");
+            l.section(tr("Speech recognition"));
+            let lang = cfg.voice.language.as_str();
+            let pick_lang = |tag: &'static str| -> Change { Rc::new(move |c: &mut Config| c.voice.language = tag.into()) };
+            l.pick(
+                tr("Speech language"),
+                tr("Uses Windows built-in speech recognition"),
+                &[
+                    (tr("Auto"), lang.eq_ignore_ascii_case("auto"), pick_lang("auto")),
+                    ("中文", lang.eq_ignore_ascii_case("zh-CN"), pick_lang("zh-CN")),
+                    ("English", lang.eq_ignore_ascii_case("en-US"), pick_lang("en-US")),
+                ],
+            );
+            l.button(tr("Windows speech privacy"), tr("Allow online speech recognition in Windows"), tr("Open settings"), Act::Url("ms-settings:privacy-speech".into()));
+            l.button(tr("Windows speech settings"), tr("Manage installed speech languages"), tr("Open settings"), Act::Url("ms-settings:speech".into()));
+            l.note(tr("Right-click the microphone button on the bar to open this page. Without an API key, Smooth still matches installed apps and timers locally."));
         }
         Page::Ai => {
             l.section(tr("Where the numbers come from"));

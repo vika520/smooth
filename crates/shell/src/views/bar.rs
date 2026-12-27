@@ -72,13 +72,18 @@ pub fn draw(ui: &mut Ui, i: Island) {
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
-        s.alt = Act::Open(What::Menu(Menu::Bar));
+        s.alt = if i == Island::Voice { Act::Open(What::Settings(Page::Voice)) } else { Act::Open(What::Menu(Menu::Bar)) };
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
             Island::ShowDesktop => Some(s.label.clone()),
+            Island::Voice => Some(match st.voice {
+                VoicePhase::Listening(_) => tr("Listening… Click to cancel").into(),
+                VoicePhase::Thinking(_) => tr("Thinking…").into(),
+                VoicePhase::Idle => tr("Voice command (Alt+Space)").into(),
+            }),
             _ => None,
         };
     }
@@ -111,6 +116,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
     match i {
         Island::Pill => Some(match st.pill() {
+            Pill::Voice => (tr("Voice").into(), Act::Voice),
             Pill::Toast => {
                 let t = st.toast.as_ref()?;
                 (
@@ -139,6 +145,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Voice => Some((tr("Voice").into(), Act::Voice)),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
     }
@@ -267,6 +274,19 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
+        Island::Voice => {
+            return f.add(H, |ui, r| match &st.voice {
+                VoicePhase::Listening(_) => {
+                    ui.p.circle(r.cx(), r.cy(), 14.0, c.warn.alpha(0.24));
+                    ui.p.icon(g::MIC, r, 17.0, c.warn);
+                }
+                VoicePhase::Thinking(_) => {
+                    ui.p.circle(r.cx(), r.cy(), 14.0, c.accent.alpha(0.24));
+                    ui.p.icon(g::MIC, r, 17.0, c.accent);
+                }
+                VoicePhase::Idle => ui.p.icon(g::MIC, r, 17.0, c.text),
+            });
+        }
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
@@ -555,6 +575,40 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
     match st.pill() {
+        Pill::Voice => match &st.voice {
+            VoicePhase::Listening(partial) => {
+                f.gap(14.0);
+                f.add(26.0, |ui, r| {
+                    ui.p.circle(r.cx(), r.cy(), 12.0, c.warn.alpha(0.22));
+                    ui.p.icon(g::MIC, r, 14.0, c.warn);
+                });
+                f.gap(10.0);
+                let shown = if partial.trim().is_empty() { tr("Listening…") } else { partial.as_str() };
+                let w = f.sh.measure(shown, 13.0, 600, None).0.clamp(70.0, 260.0).ceil() + 2.0;
+                f.add(w, |ui, r| ui.text(shown, r, 13.0, 600, c.text));
+                f.gap(8.0);
+                f.add(28.0, |ui, r| {
+                    ui.icon_button(r.center(26.0, 26.0), g::CLOSE, tr("Close"), Act::Voice);
+                });
+                f.gap(10.0);
+            }
+            VoicePhase::Thinking(text) => {
+                f.gap(14.0);
+                f.add(26.0, |ui, r| {
+                    ui.p.circle(r.cx(), r.cy(), 12.0, c.accent.alpha(0.22));
+                    ui.p.icon(g::BOLT, r, 14.0, c.accent);
+                });
+                f.gap(10.0);
+                let title = tr("Thinking…");
+                let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(text, 11.5, 400, None).0).clamp(90.0, 240.0).ceil() + 2.0;
+                f.add(w, |ui, r| {
+                    ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
+                    ui.text(text, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+                });
+                f.gap(16.0);
+            }
+            VoicePhase::Idle => {}
+        },
         Pill::Idle => {
             f.gap(18.0);
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));

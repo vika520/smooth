@@ -69,6 +69,10 @@ pub enum Msg {
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+    /// Windows speech recognition progress or final utterance.
+    VoiceSpeech(os::speech::Event),
+    /// Parsed action from the LLM for the given spoken transcript.
+    VoicePlan(String, Result<smooth_core::voice::VoicePlan, String>),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -535,5 +539,27 @@ pub fn choose_icon(link: &Link, id: String) {
         if let Some(p) = crate::pick::file() {
             link.send(Msg::ChosenIcon(id, p));
         }
+    });
+}
+
+/// Ask the configured OpenAI-compatible LLM to turn a spoken command into a shell action.
+pub fn voice_llm(link: &Link, cfg: smooth_core::config::VoiceCfg, transcript: String, apps: Vec<smooth_core::voice::AppEntry>) {
+    let link = link.clone();
+    thread("voice-llm", move || {
+        let result = (|| -> Result<smooth_core::voice::VoicePlan, String> {
+            let url = smooth_core::voice::endpoint(&cfg.api_base).ok_or_else(|| "Invalid API URL (must use https:// or http://localhost)".to_string())?;
+            let cands: Vec<smooth_core::voice::AppEntry> = smooth_core::voice::select_candidates(&transcript, &apps, 150).into_iter().cloned().collect();
+            let req = smooth_core::voice::build_request(&cfg.model, &transcript, &cands);
+            let (code, body) = os::web::post_json(&url, &cfg.api_key, req.as_bytes()).map_err(|e| format!("Network error: {}", e.message()))?;
+            if code >= 400 {
+                // Prefer the API's own error message if it returned JSON.
+                if let Err(msg) = smooth_core::voice::parse_response(&body, &cands) {
+                    return Err(format!("HTTP {code}: {msg}"));
+                }
+                return Err(format!("HTTP {code}"));
+            }
+            smooth_core::voice::parse_response(&body, &cands)
+        })();
+        link.send(Msg::VoicePlan(transcript, result));
     });
 }

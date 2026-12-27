@@ -33,6 +33,8 @@ pub enum Key {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// Alt+Space: start or cancel voice command.
+    Voice,
     /// A shortcut that belongs to Windows, but Windows did not get to see it. With Shift?
     Native(u16, bool),
 }
@@ -44,6 +46,7 @@ pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
+pub static VOICE: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -114,6 +117,7 @@ struct On {
     volume: bool,
     clips: bool,
     notes: bool,
+    voice: bool,
     switching: bool,
     /// Windows refuses the keys we would slip in. Some games see to that, even while they are minimised. Then the only
     /// way to keep its Start menu closed is not to tell it about Win at all.
@@ -256,6 +260,18 @@ impl Machine {
             self.alt_kept = true;
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::Switch(self.shift)) };
         }
+        // Alt+Space starts or cancels voice input.
+        if v == VK_SPACE
+            && self.alt
+            && !self.win
+            && !self.shift
+            && !(self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize])
+            && !on.switching
+            && on.voice
+        {
+            self.alt_kept = true;
+            return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Voice) };
+        }
         // Ctrl+Esc is the standard Windows fallback for Start; Ctrl+Shift+Esc stays Task Manager.
         if on.win && v == VK_ESCAPE && !self.win && !self.alt && !self.shift && (self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
             return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Win) };
@@ -352,6 +368,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
                     notes: NOTES.load(Relaxed),
+                    voice: VOICE.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     // Tried out before it matters: once Windows has seen Win it is too late.
                     deaf: down && matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN) && !mask_key(),
@@ -436,7 +453,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false };
+    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, voice: true, switching: false, deaf: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
@@ -459,7 +476,7 @@ mod tests {
     }
     #[test]
     fn game_mode_keeps_win_combinations_native() {
-        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, switching: false, deaf: false };
+        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, voice: false, switching: false, deaf: false };
         for win in [LWIN, VK_RWIN.0] {
             let press = [(win, true), (win, false)];
             assert_eq!(run(&mut Machine::default(), &on, &press)[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
@@ -508,7 +525,7 @@ mod tests {
     #[test]
     fn game_switcher_works_with_or_without_start() {
         for win_only in [false, true] {
-            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, switching: false, deaf: false };
+            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, voice: false, switching: false, deaf: false };
             let mut m = Machine::default();
             let start = run(&mut m, &on, &[(ALT, true), (TAB, true)]);
             assert_eq!(start[1], Verdict { swallow: true, mask: false, key: Some(Key::Switch(false)) });
@@ -732,8 +749,20 @@ mod tests {
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }
     #[test]
+    fn alt_space_toggles_voice() {
+        const SPACE: u16 = VK_SPACE.0;
+        let v = run(&mut Machine::default(), &ALL, &[(ALT, true), (SPACE, true), (SPACE, true), (SPACE, false), (ALT, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Voice) });
+        assert_eq!(v[2], Verdict { swallow: true, ..Default::default() }, "holding space does not repeat");
+        assert!(v[3].swallow);
+        assert_eq!(v[4], Verdict { swallow: false, mask: true, key: None });
+        // Disabled voice shortcut leaves Alt+Space untouched.
+        let v = run(&mut Machine::default(), &On { voice: false, ..ALL }, &[(ALT, true), (SPACE, true), (SPACE, false), (ALT, false)]);
+        assert!(v.iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, notes: false, ..ALL };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, notes: false, voice: false, ..ALL };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

@@ -95,6 +95,7 @@ pub enum Island {
     Status,
     Pill,
     Apps,
+    Voice,
     Memory,
     Cpu,
     Disk,
@@ -112,6 +113,7 @@ impl Island {
         Island::Status,
         Island::Pill,
         Island::Apps,
+        Island::Voice,
         Island::Memory,
         Island::Cpu,
         Island::Disk,
@@ -142,6 +144,7 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub voice: VoiceCfg,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -302,6 +305,21 @@ pub struct Ai {
     pub accounts: BTreeMap<String, Seat>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceCfg {
+    /// Global shortcut (Alt+Space) starts or stops voice input.
+    pub shortcut: bool,
+    /// OpenAI-compatible API base URL or full `/chat/completions` URL.
+    pub api_base: String,
+    /// API key for the LLM provider.
+    pub api_key: String,
+    /// Model id, e.g. `deepseek-v4.1-flash`.
+    pub model: String,
+    /// Speech recognition language tag (`auto`, `zh-CN`, `en-US`, …).
+    pub language: String,
+}
+
 impl Default for General {
     fn default() -> Self {
         Self {
@@ -340,7 +358,7 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Voice, Ai],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -395,6 +413,17 @@ impl Default for Ai {
         Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
     }
 }
+impl Default for VoiceCfg {
+    fn default() -> Self {
+        Self {
+            shortcut: true,
+            api_base: "https://api.deepseek.com/v1".into(),
+            api_key: String::new(),
+            model: "deepseek-v4.1-flash".into(),
+            language: crate::i18n::AUTO.into(),
+        }
+    }
+}
 impl Ai {
     /// What to show for a limit of which this share, 0–1, is used.
     pub fn shown(&self, used: f32) -> f32 {
@@ -435,6 +464,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            voice: section(&t, "voice"),
         };
         c.repair();
         c
@@ -557,5 +587,15 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn voice_config_round_trip() {
+        let mut c = Config::default();
+        assert!(c.bar.order.contains(&Island::Voice));
+        assert_eq!(c.voice.model, "deepseek-v4.1-flash");
+        c.voice.api_key = "sk-test".into();
+        c.voice.language = "zh-CN".into();
+        c.voice.shortcut = false;
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 }

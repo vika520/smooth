@@ -410,6 +410,7 @@ impl App {
                 self.close(false);
                 crate::pick::colour(&self.link);
             }
+            Act::Voice => self.toggle_voice(),
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
@@ -467,7 +468,7 @@ impl App {
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
     }
-    fn launch(&mut self, id: String, admin: bool) {
+    pub fn launch(&mut self, id: String, admin: bool) {
         self.expect();
         self.close(false);
         self.starts(&id);
@@ -475,7 +476,7 @@ impl App {
             apps::launch(&id, admin);
         });
     }
-    fn timer(&mut self, secs: i64, focus: bool) {
+    pub fn timer(&mut self, secs: i64, focus: bool) {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
@@ -607,7 +608,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::VoiceBase | Field::VoiceKey | Field::VoiceModel => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -622,6 +623,9 @@ impl App {
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
                 self.set(|c| c.feeds.github = name)
             }
+            Field::VoiceBase => self.set(|c| c.voice.api_base = t),
+            Field::VoiceKey => self.set(|c| c.voice.api_key = t),
+            Field::VoiceModel => self.set(|c| c.voice.model = if t.is_empty() { "deepseek-v4.1-flash".into() } else { t }),
             _ => {}
         }
     }

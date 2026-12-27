@@ -1167,6 +1167,8 @@ impl App {
                 c.bar.icons.insert(id.clone(), path.clone());
             }),
             Msg::Picked(p) => self.picked(p),
+            Msg::VoiceSpeech(e) => self.voice_speech(e),
+            Msg::VoicePlan(transcript, res) => self.voice_plan(transcript, res),
         }
     }
 
@@ -1319,7 +1321,9 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        let voice = self.st.cfg.voice.shortcut;
+        keys::VOICE.store(on && voice, Relaxed);
+        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || voice) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1543,7 +1547,7 @@ impl App {
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        st.voice.active() || st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -1736,7 +1740,14 @@ impl App {
             }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
+                for (f, t) in [
+                    (Field::Name, &c.general.name),
+                    (Field::Font, &c.look.font),
+                    (Field::Github, &c.feeds.github),
+                    (Field::VoiceBase, &c.voice.api_base),
+                    (Field::VoiceKey, &c.voice.api_key),
+                    (Field::VoiceModel, &c.voice.model),
+                ] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
@@ -2134,7 +2145,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.voice.shortcut, c.bar.reserve_space, c.bar.hide)
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -2217,6 +2228,7 @@ impl App {
     fn leave(&mut self) {
         self.screen_time();
         self.save();
+        os::speech::cancel();
         audio::stop_listening();
         keys::stop();
         tray::stop();
@@ -2234,6 +2246,149 @@ impl App {
     /// Whose keyboard it was before a panel took it, or 0.
     pub fn before(&self) -> isize {
         self.before
+    }
+
+    // Voice commands.
+
+    pub fn toggle_voice(&mut self) {
+        if self.st.voice.active() {
+            os::speech::cancel();
+            self.st.voice = VoicePhase::Idle;
+            self.dirty |= topic::VOICE | topic::PILL;
+            return;
+        }
+        if self.st.apps.is_empty() {
+            self.refresh_apps();
+        }
+        self.st.voice = VoicePhase::Listening(String::new());
+        self.dirty |= topic::VOICE | topic::PILL;
+        self.aside();
+        os::speech::listen(self.st.cfg.voice.language.clone(), self.link.post(Msg::VoiceSpeech));
+    }
+
+    fn say_link(&mut self, title: &str, body: &str, link: &str) {
+        self.say(title, body);
+        if let Some(t) = &mut self.st.toast {
+            t.note.link = Some(link.into());
+            t.until += Duration::from_secs(4);
+        }
+    }
+
+    fn voice_speech(&mut self, ev: os::speech::Event) {
+        use os::speech::{Event, Problem};
+        match ev {
+            Event::Listening => {
+                if self.st.voice.active() {
+                    self.dirty |= topic::VOICE | topic::PILL;
+                }
+            }
+            Event::Partial(text) => {
+                if matches!(self.st.voice, VoicePhase::Listening(_)) {
+                    self.st.voice = VoicePhase::Listening(text);
+                    self.dirty |= topic::VOICE | topic::PILL;
+                }
+            }
+            Event::Cancelled => {
+                self.st.voice = VoicePhase::Idle;
+                self.dirty |= topic::VOICE | topic::PILL;
+            }
+            Event::Error(p) => {
+                self.st.voice = VoicePhase::Idle;
+                self.dirty |= topic::VOICE | topic::PILL;
+                match p {
+                    Problem::PrivacyPolicy => self.say_link(tr("Turn on Windows speech recognition"), tr("Click to open Windows speech privacy settings"), "ms-settings:privacy-speech"),
+                    Problem::Microphone => self.say_link(tr("Microphone unavailable"), tr("Click to check Windows microphone settings"), "ms-settings:privacy-microphone"),
+                    Problem::LanguagePack => self.say_link(tr("Speech language pack missing"), tr("Click to open Windows speech settings"), "ms-settings:speech"),
+                    Problem::NoSpeech => self.say(tr("Did not hear anything"), tr("Speak right after clicking the microphone")),
+                    Problem::Other(e) => self.say(tr("Voice recognition failed"), &e),
+                }
+            }
+            Event::Recognized(text) => {
+                let apps: Vec<smooth_core::voice::AppEntry> = self.st.apps.iter().map(|a| smooth_core::voice::AppEntry { id: a.id.clone(), name: a.name.clone() }).collect();
+                let use_llm = !self.st.cfg.voice.api_key.trim().is_empty() && smooth_core::voice::endpoint(&self.st.cfg.voice.api_base).is_some();
+                if use_llm {
+                    self.st.voice = VoicePhase::Thinking(text.clone());
+                    self.dirty |= topic::VOICE | topic::PILL;
+                    jobs::voice_llm(&self.link, self.st.cfg.voice.clone(), text, apps);
+                } else {
+                    self.st.voice = VoicePhase::Idle;
+                    self.dirty |= topic::VOICE | topic::PILL;
+                    let plan = smooth_core::voice::fallback_plan(&text, &apps);
+                    self.execute_voice(&text, plan);
+                }
+            }
+        }
+    }
+
+    fn voice_plan(&mut self, transcript: String, res: std::result::Result<smooth_core::voice::VoicePlan, String>) {
+        if !matches!(self.st.voice, VoicePhase::Thinking(_)) {
+            return;
+        }
+        self.st.voice = VoicePhase::Idle;
+        self.dirty |= topic::VOICE | topic::PILL;
+        match res {
+            Ok(plan) => self.execute_voice(&transcript, plan),
+            Err(e) => self.say(tr("Voice command failed"), &e),
+        }
+    }
+
+    fn execute_voice(&mut self, transcript: &str, plan: smooth_core::voice::VoicePlan) {
+        use smooth_core::voice::{MediaAction, ShellCommand, VoiceAction};
+        let at = crate::acts::At { monitor: self.here(), slot: Slot::Bar(Island::Voice), from: rect(0.0, 0.0, 0.0, 0.0), x: 0.0, y: 0.0 };
+        let reply = if plan.reply.trim().is_empty() { transcript.to_string() } else { plan.reply };
+        match plan.action {
+            VoiceAction::Launch(id) => {
+                let name = self.st.app_name(&id);
+                self.launch(id, false);
+                self.say(if reply == transcript { &name } else { &reply }, transcript);
+            }
+            VoiceAction::Url(u) => {
+                self.act(Act::Url(u), at);
+                self.say(&reply, transcript);
+            }
+            VoiceAction::Search(q) => {
+                self.open(What::Start, Some(at.monitor), None);
+                self.st.drafts.insert(Field::Search, TextBox::new(&q));
+                self.set_field(Some(Field::Search));
+                self.edited(Field::Search);
+            }
+            VoiceAction::Timer(secs) => {
+                self.timer(secs, false);
+                self.say(&reply, transcript);
+            }
+            VoiceAction::Volume(pct) => {
+                let v = (pct as f32 / 100.0).clamp(0.0, 1.0);
+                self.st.sound.volume = v;
+                self.st.sound.muted = v <= 0.001;
+                let _ = self.to.audio.send(audio::Cmd::Volume(v));
+                self.volume_shown();
+            }
+            VoiceAction::Mute => {
+                let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+                self.st.sound.muted ^= true;
+                self.volume_shown();
+            }
+            VoiceAction::Media(m) => {
+                let cmd = match m {
+                    MediaAction::Toggle => media::Cmd::Toggle,
+                    MediaAction::Next => media::Cmd::Next,
+                    MediaAction::Prev => media::Cmd::Prev,
+                };
+                self.act(Act::Media(cmd), at);
+                self.say(&reply, transcript);
+            }
+            VoiceAction::Command(cmd) => match cmd {
+                ShellCommand::Lock => self.act(Act::Session(Session::Lock), at),
+                ShellCommand::Sleep => self.act(Act::Session(Session::Sleep), at),
+                ShellCommand::Settings => self.open(What::Settings(Page::General), Some(at.monitor), None),
+                ShellCommand::QuickSettings => self.open(What::Quick(Quick::Main), Some(at.monitor), None),
+                ShellCommand::Screenshot => self.act(Act::Url("ms-screenclip:".into()), at),
+                ShellCommand::Clipboard => self.open(What::Clips, Some(at.monitor), None),
+                ShellCommand::Focus => self.act(Act::Focus, at),
+                ShellCommand::ShowDesktop => self.show_desktop(),
+            },
+            VoiceAction::None => self.say(&reply, transcript),
+        }
     }
 }
 

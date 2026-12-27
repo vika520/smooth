@@ -81,6 +81,59 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
     }
 }
 
+/// POST a UTF-8 JSON body to an `https://` URL (or `http://localhost` / `http://127.0.0.1`),
+/// returning `(http_status, response_body)`.
+pub fn post_json(url: &str, bearer: &str, body: &[u8]) -> Result<(u32, String)> {
+    unsafe {
+        let wide: Vec<u16> = url.encode_utf16().collect();
+        if wide.is_empty() {
+            return Err(E_INVALIDARG.into());
+        }
+        let mut u = URL_COMPONENTS { dwStructSize: size_of::<URL_COMPONENTS>() as u32, dwHostNameLength: u32::MAX, dwUrlPathLength: u32::MAX, ..Default::default() };
+        WinHttpCrackUrl(&wide, 0, &mut u)?;
+        let host = HSTRING::from_wide(std::slice::from_raw_parts(u.lpszHostName.0, u.dwHostNameLength as usize));
+        let host_str = host.to_string();
+        let secure = match u.nScheme {
+            WINHTTP_INTERNET_SCHEME_HTTPS => true,
+            WINHTTP_INTERNET_SCHEME_HTTP if host_str.eq_ignore_ascii_case("localhost") || host_str == "127.0.0.1" => false,
+            _ => return Err(E_INVALIDARG.into()),
+        };
+        let after = u.lpszHostName.0.offset_from(wide.as_ptr()) as usize + u.dwHostNameLength as usize;
+        let path = HSTRING::from_wide(&request_path(&wide[after..]));
+        let agent = HSTRING::from(concat!("Smooth/", env!("CARGO_PKG_VERSION")));
+        let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
+        WinHttpSetTimeouts(s.0, 5000, 8000, 10000, 30000)?;
+        let c = Handle::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
+        let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
+        let r = Handle::new(WinHttpOpenRequest(c.0, w!("POST"), &path, None, None, std::ptr::null(), flags))?;
+        let mut hdr = String::from("Content-Type: application/json; charset=utf-8\r\n");
+        let bearer = bearer.trim();
+        if !bearer.is_empty() {
+            hdr.push_str("Authorization: Bearer ");
+            hdr.push_str(bearer);
+            hdr.push_str("\r\n");
+        }
+        let hdr_wide: Vec<u16> = hdr.encode_utf16().collect();
+        let ptr = if body.is_empty() { None } else { Some(body.as_ptr() as *const c_void) };
+        let len = body.len() as u32;
+        WinHttpSendRequest(r.0, Some(&hdr_wide), ptr, len, len, 0)?;
+        WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
+        let (mut code, mut n) = (0u32, 4u32);
+        WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut code as *mut _ as _), &mut n, std::ptr::null_mut())?;
+        let mut out = vec![];
+        let mut b = [0u8; 16384];
+        loop {
+            let mut n = 0;
+            WinHttpReadData(r.0, b.as_mut_ptr() as _, b.len() as u32, &mut n)?;
+            if n == 0 || out.len() > LIMIT {
+                break;
+            }
+            out.extend_from_slice(&b[..n as usize]);
+        }
+        Ok((code, String::from_utf8_lossy(&out).into_owned()))
+    }
+}
+
 /// What follows the host in a URL, as the path of a request: `:port` is dropped, a missing path
 /// becomes `/` (also before a query), and the `#fragment` is never sent.
 fn request_path(rest: &[u16]) -> Vec<u16> {

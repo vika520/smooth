@@ -82,13 +82,14 @@ pub enum Page {
     Search,
     Alerts,
     Keys,
+    Voice,
     Ai,
     Feeds,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Voice, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -116,6 +117,9 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    VoiceBase,
+    VoiceKey,
+    VoiceModel,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -230,6 +234,7 @@ pub enum Act {
     LookForUpdate,
     Update,
     ColorPicker,
+    Voice,
     Quit,
     RestartExplorer,
 }
@@ -329,9 +334,26 @@ pub struct Shot {
     pub away: bool,
 }
 
+/// Live state of a voice command session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum VoicePhase {
+    #[default]
+    Idle,
+    /// Listening to the microphone, with optional live partial transcript.
+    Listening(String),
+    /// Sending the recognised transcript to the LLM.
+    Thinking(String),
+}
+impl VoicePhase {
+    pub fn active(&self) -> bool {
+        !matches!(self, VoicePhase::Idle)
+    }
+}
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
+    Voice,
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
     Volume,
@@ -395,6 +417,7 @@ pub struct State {
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
+    pub voice: VoicePhase,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
 
@@ -481,6 +504,7 @@ impl State {
             toast: None,
             code: None,
             shot: None,
+            voice: VoicePhase::Idle,
             volume_until: None,
             tray: vec![],
             weather: None,
@@ -595,7 +619,9 @@ impl State {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
-        if self.volume_until.is_some_and(|t| t > now) {
+        if self.voice.active() {
+            Pill::Voice
+        } else if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.

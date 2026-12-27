@@ -1,8 +1,9 @@
 name: ci
 on:
   push:
-    branches: [main]
+    branches: [main, "vika520/**"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
