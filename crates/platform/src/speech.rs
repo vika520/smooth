@@ -53,6 +53,7 @@ pub fn cancel() {
 pub fn listen(language: String, post: Post<Event>) {
     cancel();
     let id = GEN.fetch_add(1, SeqCst) + 1;
+    let fail = post.clone();
     let r = std::thread::Builder::new().name("speech".into()).stack_size(512 * 1024).spawn(move || {
         let ro_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
         match run(id, &language, &post) {
@@ -69,7 +70,7 @@ pub fn listen(language: String, post: Post<Event>) {
         }
     });
     if let Err(e) = r {
-        post(Event::Error(Problem::Other(format!("Cannot start speech thread: {e}"))));
+        fail(Event::Error(Problem::Other(format!("Cannot start speech thread: {e}"))));
     }
 }
 
