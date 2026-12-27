@@ -499,7 +499,11 @@ fn record_mic(me: u32, post: &Post<MicEvent>) -> Result<()> {
         }
         let trimmed = if let Some(start) = speech_start {
             let end = (speech_end + (rate as usize / 3)).min(pcm.len());
-            if end > start { pcm[start..end].to_vec() } else { pcm }
+            if end > start {
+                pcm[start..end].to_vec()
+            } else {
+                pcm
+            }
         } else {
             pcm
         };
