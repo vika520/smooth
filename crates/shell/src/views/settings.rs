@@ -384,7 +384,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Model (OpenAI-compatible)"));
             l.field(tr("API URL"), tr("Supports DeepSeek and any OpenAI-compatible endpoint"), Field::VoiceBase, "https://api.deepseek.com/v1");
             l.field(tr("API key"), tr("Stored locally in config.toml; empty uses local matching"), Field::VoiceKey, "sk-…");
-            l.field(tr("Model"), "", Field::VoiceModel, "deepseek-v4.1-flash");
+            l.field(tr("Model"), "", Field::VoiceModel, "deepseek-chat");
             l.section(tr("Microphone"));
             l.button(tr("Windows sound settings"), tr("Choose your default microphone and input volume"), tr("Open settings"), Act::Url("ms-settings:sound".into()));
             l.note(tr("Right-click the microphone button on the bar to open this page. Without an API key, Smooth still matches installed apps and timers locally."));

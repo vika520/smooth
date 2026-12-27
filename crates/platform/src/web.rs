@@ -1,10 +1,13 @@
 //! Fetching documents, and new versions of the program.
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use windows::core::*;
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Networking::WinHttp::*;
 
 struct Handle(*mut c_void);
+unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
 impl Handle {
     fn new(p: *mut c_void) -> Result<Handle> {
         if p.is_null() {
@@ -20,6 +23,45 @@ impl Drop for Handle {
             let _ = WinHttpCloseHandle(self.0);
         }
     }
+}
+
+/// Shared WinHTTP session for voice API calls so proxy discovery, DNS, TLS tickets and
+/// HTTP keep-alive connections are reused across consecutive requests.
+fn shared_session() -> Result<*mut c_void> {
+    static SESSION: OnceLock<Handle> = OnceLock::new();
+    if let Some(h) = SESSION.get() {
+        return Ok(h.0);
+    }
+    unsafe {
+        let agent = HSTRING::from(concat!("Smooth/", env!("CARGO_PKG_VERSION")));
+        let h = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
+        WinHttpSetTimeouts(h.0, 4000, 6000, 15000, 25000)?;
+        let _ = SESSION.set(h);
+        Ok(SESSION.get().unwrap().0)
+    }
+}
+
+/// Pre-warm DNS and TLS for `url` while the user is still speaking.
+pub fn prewarm(url: &str) {
+    let url = url.to_string();
+    crate::util::thread("prewarm", move || unsafe {
+        let wide: Vec<u16> = url.encode_utf16().collect();
+        if wide.is_empty() {
+            return;
+        }
+        let mut u = URL_COMPONENTS { dwStructSize: size_of::<URL_COMPONENTS>() as u32, dwHostNameLength: u32::MAX, dwUrlPathLength: u32::MAX, ..Default::default() };
+        if WinHttpCrackUrl(&wide, 0, &mut u).is_err() {
+            return;
+        }
+        let host = HSTRING::from_wide(std::slice::from_raw_parts(u.lpszHostName.0, u.dwHostNameLength as usize));
+        let secure = u.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS;
+        let Ok(s) = shared_session() else { return };
+        let Ok(c) = Handle::new(WinHttpConnect(s, &host, u.nPort, 0)) else { return };
+        let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
+        let Ok(r) = Handle::new(WinHttpOpenRequest(c.0, w!("HEAD"), w!("/"), None, None, std::ptr::null(), flags)) else { return };
+        let _ = WinHttpSendRequest(r.0, None, None, 0, 0, 0);
+        let _ = WinHttpReceiveResponse(r.0, std::ptr::null_mut());
+    });
 }
 
 const LIMIT: usize = 8 << 20;
@@ -106,10 +148,8 @@ pub fn post_raw(url: &str, bearer: &str, content_type: &str, body: &[u8]) -> Res
         };
         let after = u.lpszHostName.0.offset_from(wide.as_ptr()) as usize + u.dwHostNameLength as usize;
         let path = HSTRING::from_wide(&request_path(&wide[after..]));
-        let agent = HSTRING::from(concat!("Smooth/", env!("CARGO_PKG_VERSION")));
-        let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
-        WinHttpSetTimeouts(s.0, 5000, 8000, 15000, 30000)?;
-        let c = Handle::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
+        let s = shared_session()?;
+        let c = Handle::new(WinHttpConnect(s, &host, u.nPort, 0))?;
         let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
         let r = Handle::new(WinHttpOpenRequest(c.0, w!("POST"), &path, None, None, std::ptr::null(), flags))?;
         let mut hdr = format!("Content-Type: {content_type}\r\n");

@@ -631,7 +631,7 @@ impl App {
             Field::VoiceSttModel => self.set(|c| c.voice.stt_model = if t.is_empty() { "FunAudioLLM/SenseVoiceSmall".into() } else { t }),
             Field::VoiceBase => self.set(|c| c.voice.api_base = t),
             Field::VoiceKey => self.set(|c| c.voice.api_key = t),
-            Field::VoiceModel => self.set(|c| c.voice.model = if t.is_empty() { "deepseek-v4.1-flash".into() } else { t }),
+            Field::VoiceModel => self.set(|c| c.voice.model = if t.is_empty() { "deepseek-chat".into() } else { t }),
             _ => {}
         }
     }

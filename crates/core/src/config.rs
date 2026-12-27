@@ -320,7 +320,7 @@ pub struct VoiceCfg {
     pub api_base: String,
     /// API key for the LLM provider.
     pub api_key: String,
-    /// LLM model id, e.g. `deepseek-v4.1-flash`.
+    /// LLM model id, e.g. `deepseek-chat`.
     pub model: String,
 }
 
@@ -426,7 +426,7 @@ impl Default for VoiceCfg {
             stt_model: "FunAudioLLM/SenseVoiceSmall".into(),
             api_base: "https://api.deepseek.com/v1".into(),
             api_key: String::new(),
-            model: "deepseek-v4.1-flash".into(),
+            model: "deepseek-chat".into(),
         }
     }
 }
@@ -498,6 +498,9 @@ impl Config {
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        if self.voice.model == "deepseek-v4.1-flash" && self.voice.api_base.to_ascii_lowercase().contains("api.deepseek.com") {
+            self.voice.model = "deepseek-chat".into();
+        }
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -599,7 +602,7 @@ mod tests {
         let mut c = Config::default();
         assert!(c.bar.order.contains(&Island::Voice));
         assert_eq!(c.voice.stt_model, "FunAudioLLM/SenseVoiceSmall");
-        assert_eq!(c.voice.model, "deepseek-v4.1-flash");
+        assert_eq!(c.voice.model, "deepseek-chat");
         c.voice.stt_key = "sk-stt".into();
         c.voice.api_key = "sk-test".into();
         c.voice.shortcut = false;

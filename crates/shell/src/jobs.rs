@@ -548,6 +548,7 @@ pub fn choose_icon(link: &Link, id: String) {
 pub fn voice_stt(link: &Link, cfg: smooth_core::config::VoiceCfg, pcm: Vec<f32>, sample_rate: u32) {
     let link = link.clone();
     thread("voice-stt", move || {
+        let t0 = Instant::now();
         let result = (|| -> Result<String, String> {
             let url = smooth_core::voice::stt_endpoint(&cfg.stt_base).ok_or_else(|| "Invalid STT API URL (must use https:// or http://localhost)".to_string())?;
             let key = if !cfg.stt_key.trim().is_empty() { cfg.stt_key.trim() } else { cfg.api_key.trim() };
@@ -560,7 +561,9 @@ pub fn voice_stt(link: &Link, cfg: smooth_core::config::VoiceCfg, pcm: Vec<f32>,
                 }
                 return Err(format!("HTTP {code}"));
             }
-            smooth_core::voice::parse_stt_response(&resp)
+            let text = smooth_core::voice::parse_stt_response(&resp)?;
+            voice_log(&format!("stt={}ms wav={}KB text={text:?}", t0.elapsed().as_millis(), wav.len() / 1024));
+            Ok(text)
         })();
         link.send(Msg::VoiceText(result));
     });
@@ -570,9 +573,10 @@ pub fn voice_stt(link: &Link, cfg: smooth_core::config::VoiceCfg, pcm: Vec<f32>,
 pub fn voice_llm(link: &Link, cfg: smooth_core::config::VoiceCfg, transcript: String, apps: Vec<smooth_core::voice::AppEntry>) {
     let link = link.clone();
     thread("voice-llm", move || {
+        let t0 = Instant::now();
         let result = (|| -> Result<smooth_core::voice::VoicePlan, String> {
             let url = smooth_core::voice::endpoint(&cfg.api_base).ok_or_else(|| "Invalid API URL (must use https:// or http://localhost)".to_string())?;
-            let cands: Vec<smooth_core::voice::AppEntry> = smooth_core::voice::select_candidates(&transcript, &apps, 150).into_iter().cloned().collect();
+            let cands: Vec<smooth_core::voice::AppEntry> = smooth_core::voice::select_candidates(&transcript, &apps, 45).into_iter().cloned().collect();
             let req = smooth_core::voice::build_request(&cfg.model, &transcript, &cands);
             let (code, body) = os::web::post_json(&url, &cfg.api_key, req.as_bytes()).map_err(|e| format!("Network error: {}", e.message()))?;
             if code >= 400 {
@@ -582,8 +586,17 @@ pub fn voice_llm(link: &Link, cfg: smooth_core::config::VoiceCfg, transcript: St
                 }
                 return Err(format!("HTTP {code}"));
             }
-            smooth_core::voice::parse_response(&body, &cands)
+            let plan = smooth_core::voice::parse_response(&body, &cands)?;
+            voice_log(&format!("llm={}ms model={} action={:?}", t0.elapsed().as_millis(), cfg.model, plan.action));
+            Ok(plan)
         })();
         link.send(Msg::VoicePlan(transcript, result));
     });
+}
+
+fn voice_log(msg: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data_dir().join("voice.log")) {
+        use std::io::Write;
+        let _ = writeln!(f, "[{}] {msg}", os::util::local_now());
+    }
 }

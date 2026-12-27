@@ -2274,6 +2274,10 @@ impl App {
         if self.st.apps.is_empty() {
             self.refresh_apps();
         }
+        // Pre-warm DNS + TLS to the STT endpoint while the user is speaking.
+        if let Some(url) = smooth_core::voice::stt_endpoint(&self.st.cfg.voice.stt_base) {
+            os::web::prewarm(&url);
+        }
         self.st.voice = VoicePhase::Listening;
         self.dirty |= topic::VOICE | topic::PILL;
         self.aside();
@@ -2292,6 +2296,13 @@ impl App {
 
     fn dispatch_voice_text(&mut self, text: String) {
         let apps: Vec<smooth_core::voice::AppEntry> = self.st.apps.iter().map(|a| smooth_core::voice::AppEntry { id: a.id.clone(), name: a.name.clone() }).collect();
+        // Fast-path unambiguous single-step commands (e.g. "打开抖音", "静音", "倒计时5分钟") in <1ms without waiting for an LLM round-trip.
+        if let Some(plan) = smooth_core::voice::fast_plan(&text, &apps) {
+            self.st.voice = VoicePhase::Idle;
+            self.dirty |= topic::VOICE | topic::PILL;
+            self.execute_voice(&text, plan);
+            return;
+        }
         let use_llm = !self.st.cfg.voice.api_key.trim().is_empty() && smooth_core::voice::endpoint(&self.st.cfg.voice.api_base).is_some();
         if use_llm {
             self.st.voice = VoicePhase::Thinking(text.clone());

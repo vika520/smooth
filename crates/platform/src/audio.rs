@@ -453,20 +453,20 @@ fn record_mic(me: u32, post: &Post<MicEvent>) -> Result<()> {
                 cap.ReleaseBuffer(n)?;
             }
             let rms = if count > 0 { (sum_sq / count as f32).sqrt() } else { 0.0 };
-            if !heard && elapsed_ms <= 260 {
+            if !heard && elapsed_ms <= 200 {
                 floor = (floor * 0.7 + rms * 0.3).clamp(0.002, 0.03);
             }
-            let threshold = (floor * 2.5).max(0.008);
+            let threshold = (floor * 2.4).max(0.007);
             if rms > threshold {
                 if !heard {
                     heard = true;
-                    speech_start = Some(pcm.len().saturating_sub(count + (rate as usize / 3)));
+                    speech_start = Some(pcm.len().saturating_sub(count + (rate as usize / 5)));
                 }
                 speech_end = pcm.len();
                 silent_ms = 0;
             } else if heard {
                 silent_ms += 33;
-            } else if elapsed_ms >= 7_000 {
+            } else if elapsed_ms >= 6_000 {
                 break;
             }
             let mut db = if count > 0 && rms > 1e-5 { bands(&ring, at, rate as f32) } else { [SILENCE; BANDS] };
@@ -480,7 +480,9 @@ fn record_mic(me: u32, post: &Post<MicEvent>) -> Result<()> {
                     post(MicEvent::Levels(levels));
                 }
             }
-            if heard && silent_ms >= 1_350 {
+            let spoken_samples = speech_start.map_or(0, |s| speech_end.saturating_sub(s));
+            let end_silence = if spoken_samples >= (rate as usize / 2) { 620 } else { 820 };
+            if heard && silent_ms >= end_silence {
                 break;
             }
         }
@@ -492,13 +494,13 @@ fn record_mic(me: u32, post: &Post<MicEvent>) -> Result<()> {
             return Ok(());
         }
         let manual = MIC_STOP.load(Relaxed) == 1;
-        let min_samples = (rate as usize) / 4;
+        let min_samples = (rate as usize) / 5;
         if pcm.len() < min_samples || (!heard && !manual) {
             post(MicEvent::Empty);
             return Ok(());
         }
         let trimmed = if let Some(start) = speech_start {
-            let end = (speech_end + (rate as usize / 3)).min(pcm.len());
+            let end = (speech_end + (rate as usize / 8)).min(pcm.len());
             if end > start {
                 pcm[start..end].to_vec()
             } else {

@@ -210,38 +210,29 @@ pub fn select_candidates<'a>(transcript: &str, apps: &'a [AppEntry], max: usize)
 
 /// Build an OpenAI-compatible Chat Completions request body.
 pub fn build_request(model: &str, transcript: &str, apps: &[AppEntry]) -> String {
-    let model = if model.trim().is_empty() { "deepseek-v4.1-flash" } else { model.trim() };
+    let model = if model.trim().is_empty() { "deepseek-chat" } else { model.trim() };
     let mut catalog = String::new();
     for (i, app) in apps.iter().enumerate() {
-        catalog.push_str(&format!("{i}: {}\n", app.name));
+        catalog.push_str(&format!("{i}:{}\n", app.name));
     }
     let system = concat!(
-        "You are a Windows desktop voice command dispatcher inside Smooth shell. ",
-        "Given the user's spoken instruction and the numbered list of installed Windows apps, ",
-        "reply with ONLY a single raw JSON object (no markdown, no explanation) matching one of:\n",
-        "- {\"action\":\"launch\",\"app\":<number>,\"reply\":\"<short message in user's language>\"}\n",
-        "- {\"action\":\"url\",\"url\":\"https://...\",\"reply\":\"<short message>\"}\n",
-        "- {\"action\":\"search\",\"query\":\"<text>\",\"reply\":\"<short message>\"}\n",
-        "- {\"action\":\"timer\",\"seconds\":<positive integer>,\"reply\":\"<short message>\"}\n",
-        "- {\"action\":\"volume\",\"level\":<0..100>,\"reply\":\"<short message>\"}\n",
-        "- {\"action\":\"mute\",\"reply\":\"<short message>\"}\n",
-        "- {\"action\":\"media\",\"cmd\":\"toggle\"|\"next\"|\"prev\",\"reply\":\"<short message>\"}\n",
-        "- {\"action\":\"command\",\"name\":\"lock\"|\"sleep\"|\"settings\"|\"quick\"|\"screenshot\"|\"clipboard\"|\"focus\"|\"show_desktop\",\"reply\":\"<short message>\"}\n",
-        "- {\"action\":\"none\",\"reply\":\"<short explanation>\"}\n",
-        "Rules:\n",
-        "1. When the user wants to open/launch an app (e.g. 抖音, Douyin, 微信, WeChat, Chrome, 记事本), ",
-        "prefer {\"action\":\"launch\",\"app\":<index>} using the exact index from the Installed Apps list, ",
-        "matching Chinese/English/pinyin/common aliases.\n",
-        "2. If the requested app is NOT installed in the list but is a well-known website/service ",
-        "(e.g. 抖音 -> https://www.douyin.com, B站 -> https://www.bilibili.com, 百度 -> https://www.baidu.com, YouTube -> https://www.youtube.com), ",
-        "use {\"action\":\"url\",...}.\n",
-        "3. Never output shutdown, restart, or uninstall actions. Keep `reply` very short (<= 18 chars)."
+        "Windows voice dispatcher. Output ONLY one raw JSON object (no markdown):\n",
+        "{\"action\":\"launch\",\"app\":<idx>,\"reply\":\"<short>\"}\n",
+        "{\"action\":\"url\",\"url\":\"https://...\",\"reply\":\"<short>\"}\n",
+        "{\"action\":\"search\",\"query\":\"<q>\",\"reply\":\"<short>\"}\n",
+        "{\"action\":\"timer\",\"seconds\":<int>,\"reply\":\"<short>\"}\n",
+        "{\"action\":\"volume\",\"level\":<0..100>,\"reply\":\"<short>\"}\n",
+        "{\"action\":\"mute\",\"reply\":\"<short>\"}\n",
+        "{\"action\":\"media\",\"cmd\":\"toggle\"|\"next\"|\"prev\",\"reply\":\"<short>\"}\n",
+        "{\"action\":\"command\",\"name\":\"lock\"|\"sleep\"|\"settings\"|\"quick\"|\"screenshot\"|\"clipboard\"|\"focus\"|\"show_desktop\",\"reply\":\"<short>\"}\n",
+        "{\"action\":\"none\",\"reply\":\"<short>\"}\n",
+        "Prefer launch by exact app index (match CN/EN/aliases). If not installed but a known website, use url. Never shutdown/restart/uninstall. Reply <=12 chars in user's language."
     );
-    let user = format!("Installed Apps:\n{catalog}\nUser voice command: {transcript}");
+    let user = format!("Apps:\n{catalog}Cmd: {transcript}");
     json!({
         "model": model,
         "temperature": 0.0,
-        "max_tokens": 256,
+        "max_tokens": 96,
         "messages": [
             { "role": "system", "content": system },
             { "role": "user", "content": user }
@@ -481,36 +472,109 @@ fn known_web_url(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Fast local command matcher used when no LLM API key is configured.
-pub fn fallback_plan(transcript: &str, apps: &[AppEntry]) -> VoicePlan {
-    let raw = transcript.trim();
+fn parse_volume_level(raw: &str) -> Option<u8> {
     let low = raw.to_lowercase();
-    if raw.is_empty() {
-        return VoicePlan { action: VoiceAction::None, reply: String::new() };
+    if !(low.contains("音量") || low.contains("声音") || low.contains("volume")) {
+        return None;
     }
+    if low.contains("最大") || low.contains("满") || low.contains("max") {
+        return Some(100);
+    }
+    if low.contains("最小") || low.contains("关掉") || low.contains("关闭") {
+        return Some(0);
+    }
+    let digits: String = raw.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+    let n: u32 = digits.parse().ok()?;
+    (n <= 100).then_some(n as u8)
+}
+
+fn has_open_verb(s: &str) -> bool {
+    let low = s.to_lowercase();
+    const VERBS: &[&str] = &["请帮我", "帮我", "麻烦帮我", "给我", "打开", "启动", "运行", "开启", "开一下", "open ", "launch ", "start ", "run "];
+    VERBS.iter().any(|p| low.starts_with(p))
+}
+
+fn is_complex_utterance(s: &str) -> bool {
+    let low = s.to_lowercase();
+    const WORDS: &[&str] = &["搜索", "查一下", "查找", "找一个", "找个", "然后", "并且", "顺便", "发消息", "发微信", "天气", "什么", "怎么", "为什么", "多少", "search", "find ", " then ", " and "];
+    WORDS.iter().any(|w| low.contains(w))
+}
+
+/// High-confidence instant local matcher (<0.1 ms) so simple voice commands like "打开抖音",
+/// "静音", "音量调到50", or "倒计时5分钟" execute immediately without waiting for an LLM round-trip.
+/// Returns `None` for complex, fuzzy, or conversational requests so the LLM handles them.
+pub fn fast_plan(transcript: &str, apps: &[AppEntry]) -> Option<VoicePlan> {
+    let raw = transcript.trim().trim_matches(|c: char| matches!(c, '。' | '，' | '！' | '？' | '.' | ',' | '!' | '?')).trim();
+    if raw.is_empty() || is_complex_utterance(raw) {
+        return None;
+    }
+    let low = raw.to_lowercase();
     if let Some(secs) = quickadd::timer(raw) {
-        return VoicePlan { action: VoiceAction::Timer(secs), reply: raw.to_string() };
+        return Some(VoicePlan { action: VoiceAction::Timer(secs), reply: raw.to_string() });
     }
-    if matches!(low.as_str(), "静音" | "取消静音" | "mute" | "unmute") {
-        return VoicePlan { action: VoiceAction::Mute, reply: raw.to_string() };
+    if matches!(low.as_str(), "静音" | "取消静音" | "关闭声音" | "mute" | "unmute") {
+        return Some(VoicePlan { action: VoiceAction::Mute, reply: raw.to_string() });
     }
-    if matches!(low.as_str(), "锁屏" | "锁定" | "lock" | "lock screen") {
-        return VoicePlan { action: VoiceAction::Command(ShellCommand::Lock), reply: raw.to_string() };
+    if let Some(lvl) = parse_volume_level(raw) {
+        return Some(VoicePlan { action: VoiceAction::Volume(lvl), reply: format!("{lvl}%") });
+    }
+    if matches!(low.as_str(), "锁屏" | "锁定" | "锁定屏幕" | "lock" | "lock screen") {
+        return Some(VoicePlan { action: VoiceAction::Command(ShellCommand::Lock), reply: raw.to_string() });
+    }
+    if matches!(low.as_str(), "休眠" | "睡眠" | "sleep") {
+        return Some(VoicePlan { action: VoiceAction::Command(ShellCommand::Sleep), reply: raw.to_string() });
     }
     if matches!(low.as_str(), "截图" | "截屏" | "screenshot") {
-        return VoicePlan { action: VoiceAction::Command(ShellCommand::Screenshot), reply: raw.to_string() };
+        return Some(VoicePlan { action: VoiceAction::Command(ShellCommand::Screenshot), reply: raw.to_string() });
     }
-    if matches!(low.as_str(), "显示桌面" | "返回桌面" | "show desktop") {
-        return VoicePlan { action: VoiceAction::Command(ShellCommand::ShowDesktop), reply: raw.to_string() };
+    if matches!(low.as_str(), "显示桌面" | "返回桌面" | "回到桌面" | "show desktop") {
+        return Some(VoicePlan { action: VoiceAction::Command(ShellCommand::ShowDesktop), reply: raw.to_string() });
     }
-    if matches!(low.as_str(), "暂停" | "播放" | "继续播放" | "pause" | "play") {
-        return VoicePlan { action: VoiceAction::Media(MediaAction::Toggle), reply: raw.to_string() };
+    if matches!(low.as_str(), "剪贴板" | "打开剪贴板" | "clipboard") {
+        return Some(VoicePlan { action: VoiceAction::Command(ShellCommand::Clipboard), reply: raw.to_string() });
     }
-    if matches!(low.as_str(), "下一首" | "切歌" | "next" | "next track") {
-        return VoicePlan { action: VoiceAction::Media(MediaAction::Next), reply: raw.to_string() };
+    if matches!(low.as_str(), "专注模式" | "开启专注" | "开始专注" | "focus") {
+        return Some(VoicePlan { action: VoiceAction::Command(ShellCommand::Focus), reply: raw.to_string() });
     }
-    if matches!(low.as_str(), "上一首" | "previous" | "prev") {
-        return VoicePlan { action: VoiceAction::Media(MediaAction::Prev), reply: raw.to_string() };
+    if matches!(low.as_str(), "打开设置" | "设置" | "settings") {
+        return Some(VoicePlan { action: VoiceAction::Command(ShellCommand::Settings), reply: raw.to_string() });
+    }
+    if matches!(low.as_str(), "暂停" | "暂停播放" | "播放" | "继续播放" | "pause" | "play") {
+        return Some(VoicePlan { action: VoiceAction::Media(MediaAction::Toggle), reply: raw.to_string() });
+    }
+    if matches!(low.as_str(), "下一首" | "切歌" | "下一曲" | "next" | "next track") {
+        return Some(VoicePlan { action: VoiceAction::Media(MediaAction::Next), reply: raw.to_string() });
+    }
+    if matches!(low.as_str(), "上一首" | "上一曲" | "previous" | "prev") {
+        return Some(VoicePlan { action: VoiceAction::Media(MediaAction::Prev), reply: raw.to_string() });
+    }
+    let open = has_open_verb(raw);
+    let target = strip_open_prefix(raw);
+    if target.is_empty() {
+        return None;
+    }
+    if let Some((score, app)) = apps.iter().filter_map(|a| match_score(&target, &a.name).map(|s| (s, a))).max_by_key(|x| x.0) {
+        let exact = app.name.eq_ignore_ascii_case(&target);
+        if exact || (open && score >= 800) {
+            return Some(VoicePlan { action: VoiceAction::Launch(app.id.clone()), reply: app.name.clone() });
+        }
+    }
+    if open {
+        if let Some(url) = known_web_url(&target) {
+            return Some(VoicePlan { action: VoiceAction::Url(url.into()), reply: target });
+        }
+    }
+    None
+}
+
+/// Fast local command matcher used when no LLM API key is configured.
+pub fn fallback_plan(transcript: &str, apps: &[AppEntry]) -> VoicePlan {
+    if let Some(p) = fast_plan(transcript, apps) {
+        return p;
+    }
+    let raw = transcript.trim();
+    if raw.is_empty() {
+        return VoicePlan { action: VoiceAction::None, reply: String::new() };
     }
     let target = strip_open_prefix(raw);
     if let Some(app) = resolve_app(&target, apps) {
@@ -605,12 +669,22 @@ mod tests {
     #[test]
     fn request_contains_model_and_apps() {
         let apps = sample_apps();
-        let req = build_request("deepseek-v4.1-flash", "打开抖音", &apps);
+        let req = build_request("deepseek-chat", "打开抖音", &apps);
         let v: Value = serde_json::from_str(&req).unwrap();
-        assert_eq!(v["model"], "deepseek-v4.1-flash");
+        assert_eq!(v["model"], "deepseek-chat");
         let user = v["messages"][1]["content"].as_str().unwrap();
-        assert!(user.contains("0: 抖音"));
+        assert!(user.contains("0:抖音"));
         assert!(user.contains("打开抖音"));
+    }
+
+    #[test]
+    fn fast_path_handles_simple_commands_and_defers_complex_ones() {
+        let apps = sample_apps();
+        assert_eq!(fast_plan("打开抖音。", &apps).unwrap().action, VoiceAction::Launch("ByteDance.Douyin!App".into()));
+        assert_eq!(fast_plan("音量调到40%", &apps).unwrap().action, VoiceAction::Volume(40));
+        assert_eq!(fast_plan("静音", &apps).unwrap().action, VoiceAction::Mute);
+        assert!(fast_plan("打开抖音搜索周杰伦", &apps).is_none());
+        assert!(fast_plan("帮我找一个修图软件", &apps).is_none());
     }
 
     #[test]
