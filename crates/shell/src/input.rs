@@ -780,11 +780,9 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
-            Field::Translate => {
-                if self.st.translate.copied {
-                    self.st.translate.copied = false;
-                    self.dirty |= topic::TRANSLATE;
-                }
+            Field::Translate if self.st.translate.copied => {
+                self.st.translate.copied = false;
+                self.dirty |= topic::TRANSLATE;
             }
             _ => {}
         }
