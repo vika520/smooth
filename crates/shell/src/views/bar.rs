@@ -78,7 +78,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
-            Island::ShowDesktop => Some(s.label.clone()),
+            Island::ShowDesktop | Island::Translate => Some(s.label.clone()),
             Island::Voice => Some(match st.voice {
                 VoicePhase::Listening => tr("Listening… Click to finish").into(),
                 VoicePhase::Transcribing => tr("Transcribing…").into(),
@@ -147,6 +147,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::Voice => Some((tr("Voice").into(), Act::Voice)),
+        Island::Translate => w("Translate"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
     }
@@ -286,6 +287,16 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     ui.p.icon(g::MIC, r, 17.0, c.accent);
                 }
                 VoicePhase::Idle => ui.p.icon(g::MIC, r, 17.0, c.text),
+            });
+        }
+        Island::Translate => {
+            return f.add(H, |ui, r| {
+                if st.translate.loading {
+                    ui.p.circle(r.cx(), r.cy(), 14.0, c.accent.alpha(0.24));
+                    ui.p.icon(g::TRANSLATE, r, 17.0, c.accent);
+                } else {
+                    ui.p.icon(g::TRANSLATE, r, 17.0, c.text);
+                }
             });
         }
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),

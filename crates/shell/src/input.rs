@@ -647,6 +647,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Widget(Island::Translate) => Some(Field::Translate),
             _ => None,
         }
     }
@@ -684,7 +685,7 @@ impl App {
         let Some((left, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.x + s.rect.x, q))) else { return };
         let sh = self.gfx.shared.clone();
         let Some(t) = self.st.drafts.get_mut(&f) else { return };
-        let shown = if matches!(f, Field::WifiPassword | Field::VoiceKey | Field::VoiceSttKey) { "•".repeat(t.len()) } else { t.text.clone() };
+        let shown = if matches!(f, Field::WifiPassword | Field::AiKey | Field::VoiceSttKey) { "•".repeat(t.len()) } else { t.text.clone() };
         t.place(sh.char_at(&shown, size, 400, x - left), select);
         self.dirty |= topic::EDIT;
     }
@@ -704,7 +705,7 @@ impl App {
             VK_C | VK_X | VK_INSERT if ctrl => {
                 let s = t.selected();
                 // A password is never copied out.
-                if !s.is_empty() && !matches!(f, Field::WifiPassword | Field::VoiceKey | Field::VoiceSttKey) {
+                if !s.is_empty() && !matches!(f, Field::WifiPassword | Field::AiKey | Field::VoiceSttKey) {
                     clipboard::write(host, &clipboard::Clip::Text(s));
                     if k == VK_X {
                         t.insert("");
@@ -779,6 +780,12 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::Translate => {
+                if self.st.translate.copied {
+                    self.st.translate.copied = false;
+                    self.dirty |= topic::TRANSLATE;
+                }
+            }
             _ => {}
         }
     }

@@ -193,6 +193,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::Voice => tr("Voice"),
+        Island::Translate => tr("Translate"),
         Island::ShowDesktop => tr("Show desktop"),
     }
 }
@@ -382,14 +383,16 @@ fn rows(l: &mut List, p: Page) {
             l.field(tr("STT model"), "", Field::VoiceSttModel, "FunAudioLLM/SenseVoiceSmall");
             l.button("SiliconFlow", tr("Get a free API key for FunAudioLLM/SenseVoiceSmall"), tr("Open"), Act::Url("https://cloud.siliconflow.cn/account/ak".into()));
             l.section(tr("Model (OpenAI-compatible)"));
-            l.field(tr("API URL"), tr("Supports DeepSeek and any OpenAI-compatible endpoint"), Field::VoiceBase, "https://api.deepseek.com/v1");
-            l.field(tr("API key"), tr("Stored locally in config.toml; empty uses local matching"), Field::VoiceKey, "sk-…");
-            l.field(tr("Model"), "", Field::VoiceModel, "deepseek-chat");
+            l.button(tr("LLM API settings"), tr("Configured in AI limits and shared with Translate"), tr("Open"), Act::Open(What::Settings(Page::Ai)));
             l.section(tr("Microphone"));
             l.button(tr("Windows sound settings"), tr("Choose your default microphone and input volume"), tr("Open settings"), Act::Url("ms-settings:sound".into()));
             l.note(tr("Right-click the microphone button on the bar to open this page. Without an API key, Smooth still matches installed apps and timers locally."));
         }
         Page::Ai => {
+            l.section(tr("Model (OpenAI-compatible)"));
+            l.field(tr("API URL"), tr("Supports DeepSeek and any OpenAI-compatible endpoint"), Field::AiBase, "https://api.deepseek.com/v1");
+            l.field(tr("API key"), tr("Stored locally in config.toml; shared by voice and translate"), Field::AiKey, "sk-…");
+            l.field(tr("Model"), "", Field::AiModel, "deepseek-chat");
             l.section(tr("Where the numbers come from"));
             match st.found.t3 {
                 Some(n) => {

@@ -412,6 +412,10 @@ impl App {
             }
             Act::Voice => self.toggle_voice(),
             Act::VoiceCancel => self.cancel_voice(),
+            Act::Translate => self.run_translate(),
+            Act::TranslateTarget(t) => self.set_translate_target(t),
+            Act::TranslateClear => self.clear_translate(),
+            Act::TranslateCopy => self.copy_translate(),
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
@@ -609,9 +613,8 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github | Field::VoiceSttBase | Field::VoiceSttKey | Field::VoiceSttModel | Field::VoiceBase | Field::VoiceKey | Field::VoiceModel => {
-                self.set_field(None)
-            }
+            Field::Translate => self.run_translate(),
+            Field::Name | Field::Font | Field::Github | Field::VoiceSttBase | Field::VoiceSttKey | Field::VoiceSttModel | Field::AiBase | Field::AiKey | Field::AiModel => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -629,9 +632,9 @@ impl App {
             Field::VoiceSttBase => self.set(|c| c.voice.stt_base = if t.is_empty() { "https://api.siliconflow.cn/v1".into() } else { t }),
             Field::VoiceSttKey => self.set(|c| c.voice.stt_key = t),
             Field::VoiceSttModel => self.set(|c| c.voice.stt_model = if t.is_empty() { "FunAudioLLM/SenseVoiceSmall".into() } else { t }),
-            Field::VoiceBase => self.set(|c| c.voice.api_base = t),
-            Field::VoiceKey => self.set(|c| c.voice.api_key = t),
-            Field::VoiceModel => self.set(|c| c.voice.model = if t.is_empty() { "deepseek-chat".into() } else { t }),
+            Field::AiBase => self.set(|c| c.ai.api_base = if t.is_empty() { "https://api.deepseek.com/v1".into() } else { t }),
+            Field::AiKey => self.set(|c| c.ai.api_key = t),
+            Field::AiModel => self.set(|c| c.ai.model = if t.is_empty() { "deepseek-chat".into() } else { t }),
             _ => {}
         }
     }

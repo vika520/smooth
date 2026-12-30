@@ -34,6 +34,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
+            Island::Translate => (420.0, 340.0f32.min(max)),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
@@ -131,6 +132,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Ai => limits(ui, a),
+        Island::Translate => translate(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
@@ -356,6 +358,67 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     }
 }
 
+fn translate(ui: &mut Ui, mut a: Rect) {
+    use smooth_core::translate::{target_label, Target};
+    let (st, c) = (ui.st, ui.c);
+    let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
+    title(ui, &mut a, tr("Translate"), "");
+    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
+    a.cut_top(4.0);
+
+    let langs = [
+        (tr("Auto").to_string(), st.translate.target == Target::Auto, Act::TranslateTarget(Target::Auto)),
+        ("中文".into(), st.translate.target == Target::Zh, Act::TranslateTarget(Target::Zh)),
+        ("English".into(), st.translate.target == Target::En, Act::TranslateTarget(Target::En)),
+        ("日本語".into(), st.translate.target == Target::Ja, Act::TranslateTarget(Target::Ja)),
+    ];
+    ui.segments(a.cut_top(32.0), &langs);
+    a.cut_top(10.0);
+
+    let mut row = a.cut_top(38.0);
+    let go_label = if st.translate.loading { "…" } else { tr("Translate") };
+    let go_w = (ui.p.measure(go_label, 13.0, 600) + 28.0).max(68.0);
+    ui.button(row.cut_right(go_w), None, go_label, Kind::Primary, Act::Translate);
+    row.cut_right(8.0);
+    if !st.draft(Field::Translate).is_empty() {
+        ui.icon_button(row.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Clear text"), Act::TranslateClear);
+        row.cut_right(4.0);
+    }
+    ui.field(row, Field::Translate, tr("Type or paste text to translate…"), Some(g::TRANSLATE), 13.0);
+    a.cut_top(12.0);
+
+    ui.card(a);
+    let mut q = a.inset(14.0, 12.0);
+    let base = st.cfg.ai.api_base.trim();
+    let ready = !st.cfg.ai.api_key.trim().is_empty() || base.starts_with("http://localhost") || base.starts_with("http://127.0.0.1");
+    if st.translate.loading {
+        ui.center(tr("Translating…"), q, 13.0, 400, c.dim);
+    } else if !st.translate.error.is_empty() {
+        if !ready {
+            let foot = q.cut_bottom(32.0);
+            q.cut_bottom(8.0);
+            ui.button(foot, None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Ai)));
+        }
+        ui.para(&st.translate.error, q, 12.5, c.bad);
+    } else if !st.translate.output.is_empty() {
+        let mut foot = q.cut_bottom(30.0);
+        q.cut_bottom(8.0);
+        let (gl, label) = if st.translate.copied { (g::CHECK, tr("Copied")) } else { (g::COPY, tr("Copy")) };
+        let cw = (ui.p.measure(label, 13.0, 600) + 40.0).max(82.0);
+        ui.button(foot.cut_right(cw), Some(gl), label, Kind::Normal, Act::TranslateCopy);
+        ui.text(&format!("→ {}", target_label(st.translate.resolved)), foot, 12.0, 400, c.faint);
+        let h = ui.p.shared().measure(&st.translate.output, 13.5, 400, Some(q.w)).1.ceil();
+        ui.out.body = Some((q, h + 4.0));
+    } else if !ready {
+        let foot = q.cut_bottom(32.0);
+        q.cut_bottom(4.0);
+        ui.empty(q, g::TRANSLATE, tr("Set up an LLM API first"), tr("Configure it in AI limits"));
+        ui.button(foot, None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Ai)));
+    } else {
+        ui.empty(q, g::TRANSLATE, tr("Ready to translate"), tr("Enter to translate; Auto switches Chinese and English"));
+    }
+}
+
 fn github(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let user = &st.cfg.feeds.github;
@@ -518,6 +581,12 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
+    if *w == What::Widget(Island::Translate) {
+        if !st.translate.output.is_empty() && !st.translate.loading && st.translate.error.is_empty() {
+            ui.para(&st.translate.output, a, 13.5, ui.c.text);
+        }
+        return;
+    }
     if *w == What::Widget(Island::Ai) {
         let all: Vec<_> = plans(st).cloned().collect();
         for p in &all {

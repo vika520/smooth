@@ -120,9 +120,10 @@ pub enum Field {
     VoiceSttBase,
     VoiceSttKey,
     VoiceSttModel,
-    VoiceBase,
-    VoiceKey,
-    VoiceModel,
+    AiBase,
+    AiKey,
+    AiModel,
+    Translate,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -239,6 +240,10 @@ pub enum Act {
     ColorPicker,
     Voice,
     VoiceCancel,
+    Translate,
+    TranslateTarget(smooth_core::translate::Target),
+    TranslateClear,
+    TranslateCopy,
     Quit,
     RestartExplorer,
 }
@@ -356,6 +361,18 @@ impl VoicePhase {
     }
 }
 
+/// Live state of the translation panel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TranslateState {
+    pub target: smooth_core::translate::Target,
+    pub resolved: smooth_core::translate::Target,
+    pub seq: u64,
+    pub loading: bool,
+    pub output: String,
+    pub error: String,
+    pub copied: bool,
+}
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
@@ -424,6 +441,7 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub voice: VoicePhase,
+    pub translate: TranslateState,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
 
@@ -511,6 +529,7 @@ impl State {
             code: None,
             shot: None,
             voice: VoicePhase::Idle,
+            translate: TranslateState::default(),
             volume_until: None,
             tray: vec![],
             weather: None,

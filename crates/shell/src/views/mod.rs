@@ -43,6 +43,7 @@ pub mod topic {
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
     pub const VOICE: u32 = 1 << 25;
+    pub const TRANSLATE: u32 = 1 << 26;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -78,6 +79,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::Voice) => VOICE,
+        What::Island(I::Translate) => TRANSLATE,
+        What::Widget(I::Translate) => TRANSLATE | EDIT | VIEW,
         What::Island(I::ShowDesktop) => 0,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,

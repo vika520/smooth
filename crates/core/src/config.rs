@@ -96,6 +96,7 @@ pub enum Island {
     Pill,
     Apps,
     Voice,
+    Translate,
     Memory,
     Cpu,
     Disk,
@@ -114,6 +115,7 @@ impl Island {
         Island::Pill,
         Island::Apps,
         Island::Voice,
+        Island::Translate,
         Island::Memory,
         Island::Cpu,
         Island::Disk,
@@ -303,6 +305,12 @@ pub struct Ai {
     pub warn: bool,
     /// By account. For the others see `usage::seats`.
     pub accounts: BTreeMap<String, Seat>,
+    /// OpenAI-compatible LLM API base URL or full `/chat/completions` URL (shared by voice and translate).
+    pub api_base: String,
+    /// API key for the LLM provider.
+    pub api_key: String,
+    /// LLM model id, e.g. `deepseek-chat`.
+    pub model: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -312,16 +320,10 @@ pub struct VoiceCfg {
     pub shortcut: bool,
     /// OpenAI-compatible speech-to-text API base URL (default: SiliconFlow).
     pub stt_base: String,
-    /// API key for speech-to-text; when empty, falls back to `api_key`.
+    /// API key for speech-to-text; when empty, falls back to `ai.api_key`.
     pub stt_key: String,
     /// Speech-to-text model id, e.g. `FunAudioLLM/SenseVoiceSmall`.
     pub stt_model: String,
-    /// OpenAI-compatible LLM API base URL or full `/chat/completions` URL.
-    pub api_base: String,
-    /// API key for the LLM provider.
-    pub api_key: String,
-    /// LLM model id, e.g. `deepseek-chat`.
-    pub model: String,
 }
 
 impl Default for General {
@@ -362,7 +364,7 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Voice, Ai],
+            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Voice, Translate, Ai],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -414,20 +416,25 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
-    }
-}
-impl Default for VoiceCfg {
-    fn default() -> Self {
         Self {
-            shortcut: true,
-            stt_base: "https://api.siliconflow.cn/v1".into(),
-            stt_key: String::new(),
-            stt_model: "FunAudioLLM/SenseVoiceSmall".into(),
+            t3: true,
+            claude: true,
+            codex: true,
+            sources: vec![],
+            number: Number::Fullest,
+            count: Count::Left,
+            detail: Detail::Rings,
+            warn: true,
+            accounts: BTreeMap::new(),
             api_base: "https://api.deepseek.com/v1".into(),
             api_key: String::new(),
             model: "deepseek-chat".into(),
         }
+    }
+}
+impl Default for VoiceCfg {
+    fn default() -> Self {
+        Self { shortcut: true, stt_base: "https://api.siliconflow.cn/v1".into(), stt_key: String::new(), stt_model: "FunAudioLLM/SenseVoiceSmall".into() }
     }
 }
 impl Ai {
@@ -472,6 +479,20 @@ impl Config {
             ai: section(&t, "ai"),
             voice: section(&t, "voice"),
         };
+        // Migrate legacy LLM API settings that previously lived under `[voice]` into `[ai]`.
+        if let Some(voice_tbl) = t.get("voice").and_then(toml::Value::as_table) {
+            let ai_tbl = t.get("ai").and_then(toml::Value::as_table);
+            let legacy = |k: &str| ai_tbl.is_none_or(|a| !a.contains_key(k)).then(|| voice_tbl.get(k).and_then(toml::Value::as_str)).flatten();
+            if let Some(s) = legacy("api_base") {
+                c.ai.api_base = s.to_string();
+            }
+            if let Some(s) = legacy("api_key") {
+                c.ai.api_key = s.to_string();
+            }
+            if let Some(s) = legacy("model") {
+                c.ai.model = s.to_string();
+            }
+        }
         c.repair();
         c
     }
@@ -498,8 +519,8 @@ impl Config {
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
-        if self.voice.model == "deepseek-v4.1-flash" && self.voice.api_base.to_ascii_lowercase().contains("api.deepseek.com") {
-            self.voice.model = "deepseek-chat".into();
+        if self.ai.model == "deepseek-v4.1-flash" && self.ai.api_base.to_ascii_lowercase().contains("api.deepseek.com") {
+            self.ai.model = "deepseek-chat".into();
         }
     }
     pub fn load(path: &Path) -> Config {
@@ -598,14 +619,22 @@ mod tests {
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
     }
     #[test]
-    fn voice_config_round_trip() {
+    fn voice_and_ai_llm_config_round_trip_and_migrate() {
         let mut c = Config::default();
         assert!(c.bar.order.contains(&Island::Voice));
+        assert!(c.bar.order.contains(&Island::Translate));
         assert_eq!(c.voice.stt_model, "FunAudioLLM/SenseVoiceSmall");
-        assert_eq!(c.voice.model, "deepseek-chat");
+        assert_eq!(c.ai.model, "deepseek-chat");
         c.voice.stt_key = "sk-stt".into();
-        c.voice.api_key = "sk-test".into();
+        c.ai.api_key = "sk-test".into();
         c.voice.shortcut = false;
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+
+        // Legacy `[voice]` LLM keys migrate transparently into `[ai]`.
+        let legacy = Config::parse("[voice]\napi_base = \"https://example.com/v1\"\napi_key = \"sk-old\"\nmodel = \"custom-llm\"\n");
+        assert_eq!((legacy.ai.api_base.as_str(), legacy.ai.api_key.as_str(), legacy.ai.model.as_str()), ("https://example.com/v1", "sk-old", "custom-llm"));
+        // Explicit `[ai]` keys take precedence over legacy `[voice]` keys.
+        let both = Config::parse("[voice]\napi_key = \"sk-old\"\n[ai]\napi_key = \"sk-new\"\n");
+        assert_eq!(both.ai.api_key, "sk-new");
     }
 }

@@ -75,6 +75,8 @@ pub enum Msg {
     VoiceText(Result<String, String>),
     /// Parsed action from the LLM for the given spoken transcript.
     VoicePlan(String, Result<smooth_core::voice::VoicePlan, String>),
+    /// Translated text returned from the shared LLM endpoint.
+    Translated(u64, Result<String, String>),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -545,13 +547,13 @@ pub fn choose_icon(link: &Link, id: String) {
 }
 
 /// Upload captured PCM audio as 16 kHz WAV to an OpenAI-compatible STT endpoint (e.g. SiliconFlow).
-pub fn voice_stt(link: &Link, cfg: smooth_core::config::VoiceCfg, pcm: Vec<f32>, sample_rate: u32) {
+pub fn voice_stt(link: &Link, cfg: smooth_core::config::VoiceCfg, ai: smooth_core::config::Ai, pcm: Vec<f32>, sample_rate: u32) {
     let link = link.clone();
     thread("voice-stt", move || {
         let t0 = Instant::now();
         let result = (|| -> Result<String, String> {
             let url = smooth_core::voice::stt_endpoint(&cfg.stt_base).ok_or_else(|| "Invalid STT API URL (must use https:// or http://localhost)".to_string())?;
-            let key = if !cfg.stt_key.trim().is_empty() { cfg.stt_key.trim() } else { cfg.api_key.trim() };
+            let key = if !cfg.stt_key.trim().is_empty() { cfg.stt_key.trim() } else { ai.api_key.trim() };
             let wav = smooth_core::voice::encode_wav_16k(&pcm, sample_rate);
             let (ct, body) = smooth_core::voice::build_stt_multipart(&cfg.stt_model, &wav);
             let (code, resp) = os::web::post_raw(&url, key, &ct, &body).map_err(|e| format!("Network error: {}", e.message()))?;
@@ -570,15 +572,15 @@ pub fn voice_stt(link: &Link, cfg: smooth_core::config::VoiceCfg, pcm: Vec<f32>,
 }
 
 /// Ask the configured OpenAI-compatible LLM to turn a spoken command into a shell action.
-pub fn voice_llm(link: &Link, cfg: smooth_core::config::VoiceCfg, transcript: String, apps: Vec<smooth_core::voice::AppEntry>) {
+pub fn voice_llm(link: &Link, ai: smooth_core::config::Ai, transcript: String, apps: Vec<smooth_core::voice::AppEntry>) {
     let link = link.clone();
     thread("voice-llm", move || {
         let t0 = Instant::now();
         let result = (|| -> Result<smooth_core::voice::VoicePlan, String> {
-            let url = smooth_core::voice::endpoint(&cfg.api_base).ok_or_else(|| "Invalid API URL (must use https:// or http://localhost)".to_string())?;
+            let url = smooth_core::voice::endpoint(&ai.api_base).ok_or_else(|| "Invalid API URL (must use https:// or http://localhost)".to_string())?;
             let cands: Vec<smooth_core::voice::AppEntry> = smooth_core::voice::select_candidates(&transcript, &apps, 45).into_iter().cloned().collect();
-            let req = smooth_core::voice::build_request(&cfg.model, &transcript, &cands);
-            let (code, body) = os::web::post_json(&url, &cfg.api_key, req.as_bytes()).map_err(|e| format!("Network error: {}", e.message()))?;
+            let req = smooth_core::voice::build_request(&ai.model, &transcript, &cands);
+            let (code, body) = os::web::post_json(&url, &ai.api_key, req.as_bytes()).map_err(|e| format!("Network error: {}", e.message()))?;
             if code >= 400 {
                 // Prefer the API's own error message if it returned JSON.
                 if let Err(msg) = smooth_core::voice::parse_response(&body, &cands) {
@@ -587,10 +589,30 @@ pub fn voice_llm(link: &Link, cfg: smooth_core::config::VoiceCfg, transcript: St
                 return Err(format!("HTTP {code}"));
             }
             let plan = smooth_core::voice::parse_response(&body, &cands)?;
-            voice_log(&format!("llm={}ms model={} action={:?}", t0.elapsed().as_millis(), cfg.model, plan.action));
+            voice_log(&format!("llm={}ms model={} action={:?}", t0.elapsed().as_millis(), ai.model, plan.action));
             Ok(plan)
         })();
         link.send(Msg::VoicePlan(transcript, result));
+    });
+}
+
+/// Translate text using the shared OpenAI-compatible LLM endpoint configured in AI limits.
+pub fn translate(link: &Link, seq: u64, ai: smooth_core::config::Ai, text: String, target: smooth_core::translate::Target) {
+    let link = link.clone();
+    thread("translate", move || {
+        let result = (|| -> Result<String, String> {
+            let url = smooth_core::voice::endpoint(&ai.api_base).ok_or_else(|| "Invalid API URL (must use https:// or http://localhost)".to_string())?;
+            let req = smooth_core::translate::build_request(&ai.model, &text, target);
+            let (code, body) = os::web::post_json(&url, &ai.api_key, req.as_bytes()).map_err(|e| format!("Network error: {}", e.message()))?;
+            if code >= 400 {
+                if let Err(msg) = smooth_core::translate::parse_response(&body) {
+                    return Err(format!("HTTP {code}: {msg}"));
+                }
+                return Err(format!("HTTP {code}"));
+            }
+            smooth_core::translate::parse_response(&body)
+        })();
+        link.send(Msg::Translated(seq, result));
     });
 }
 

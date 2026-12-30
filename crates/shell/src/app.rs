@@ -1170,6 +1170,7 @@ impl App {
             Msg::VoiceMic(e) => self.voice_mic(e),
             Msg::VoiceText(res) => self.voice_text(res),
             Msg::VoicePlan(transcript, res) => self.voice_plan(transcript, res),
+            Msg::Translated(seq, res) => self.translated(seq, res),
         }
     }
 
@@ -1731,6 +1732,12 @@ impl App {
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Translate) => {
+                self.set_field(Some(Field::Translate));
+                if let Some(url) = smooth_core::voice::endpoint(&self.st.cfg.ai.api_base) {
+                    os::web::prewarm(&url);
+                }
+            }
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -1748,9 +1755,9 @@ impl App {
                     (Field::VoiceSttBase, &c.voice.stt_base),
                     (Field::VoiceSttKey, &c.voice.stt_key),
                     (Field::VoiceSttModel, &c.voice.stt_model),
-                    (Field::VoiceBase, &c.voice.api_base),
-                    (Field::VoiceKey, &c.voice.api_key),
-                    (Field::VoiceModel, &c.voice.model),
+                    (Field::AiBase, &c.ai.api_base),
+                    (Field::AiKey, &c.ai.api_key),
+                    (Field::AiModel, &c.ai.model),
                 ] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
@@ -2265,7 +2272,7 @@ impl App {
         }
         let stt_base = self.st.cfg.voice.stt_base.trim();
         let is_local = stt_base.starts_with("http://localhost") || stt_base.starts_with("http://127.0.0.1");
-        let has_key = !self.st.cfg.voice.stt_key.trim().is_empty() || !self.st.cfg.voice.api_key.trim().is_empty();
+        let has_key = !self.st.cfg.voice.stt_key.trim().is_empty() || !self.st.cfg.ai.api_key.trim().is_empty();
         if !is_local && !has_key {
             self.open(What::Settings(Page::Voice), Some(self.here()), None);
             self.say(tr("Enter your SiliconFlow API key first"), tr("Free SenseVoiceSmall on SiliconFlow; empty reuses LLM key"));
@@ -2303,11 +2310,11 @@ impl App {
             self.execute_voice(&text, plan);
             return;
         }
-        let use_llm = !self.st.cfg.voice.api_key.trim().is_empty() && smooth_core::voice::endpoint(&self.st.cfg.voice.api_base).is_some();
+        let use_llm = !self.st.cfg.ai.api_key.trim().is_empty() && smooth_core::voice::endpoint(&self.st.cfg.ai.api_base).is_some();
         if use_llm {
             self.st.voice = VoicePhase::Thinking(text.clone());
             self.dirty |= topic::VOICE | topic::PILL;
-            jobs::voice_llm(&self.link, self.st.cfg.voice.clone(), text, apps);
+            jobs::voice_llm(&self.link, self.st.cfg.ai.clone(), text, apps);
         } else {
             self.st.voice = VoicePhase::Idle;
             self.dirty |= topic::VOICE | topic::PILL;
@@ -2343,7 +2350,7 @@ impl App {
                 }
                 self.st.voice = VoicePhase::Transcribing;
                 self.dirty |= topic::VOICE | topic::PILL;
-                jobs::voice_stt(&self.link, self.st.cfg.voice.clone(), pcm, sample_rate);
+                jobs::voice_stt(&self.link, self.st.cfg.voice.clone(), self.st.cfg.ai.clone(), pcm, sample_rate);
             }
             MicEvent::Empty => {
                 if self.st.voice != VoicePhase::Listening {
@@ -2455,6 +2462,83 @@ impl App {
             },
             VoiceAction::None => self.say(&reply, transcript),
         }
+    }
+
+    // Translate widget.
+
+    pub fn run_translate(&mut self) {
+        let text = self.st.draft(Field::Translate).trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let base = self.st.cfg.ai.api_base.trim();
+        let is_local = base.starts_with("http://localhost") || base.starts_with("http://127.0.0.1");
+        if !is_local && self.st.cfg.ai.api_key.trim().is_empty() {
+            self.st.translate.loading = false;
+            self.st.translate.error = tr("Configure an API key in AI limits first").into();
+            self.dirty |= topic::TRANSLATE;
+            return;
+        }
+        self.st.translate.seq = self.st.translate.seq.wrapping_add(1);
+        let seq = self.st.translate.seq;
+        self.st.translate.resolved = smooth_core::translate::resolve_target(self.st.translate.target, &text);
+        self.st.translate.loading = true;
+        self.st.translate.error.clear();
+        self.st.translate.copied = false;
+        self.dirty |= topic::TRANSLATE;
+        jobs::translate(&self.link, seq, self.st.cfg.ai.clone(), text, self.st.translate.target);
+    }
+
+    pub fn set_translate_target(&mut self, target: smooth_core::translate::Target) {
+        if self.st.translate.target == target {
+            return;
+        }
+        self.st.translate.target = target;
+        self.st.translate.copied = false;
+        self.dirty |= topic::TRANSLATE;
+        if !self.st.draft(Field::Translate).trim().is_empty() {
+            self.run_translate();
+        }
+    }
+
+    pub fn clear_translate(&mut self) {
+        self.st.translate.seq = self.st.translate.seq.wrapping_add(1);
+        self.st.translate.loading = false;
+        self.st.translate.output.clear();
+        self.st.translate.error.clear();
+        self.st.translate.copied = false;
+        self.st.drafts.insert(Field::Translate, TextBox::default());
+        self.set_field(Some(Field::Translate));
+        self.dirty |= topic::TRANSLATE | topic::EDIT;
+    }
+
+    pub fn copy_translate(&mut self) {
+        if self.st.translate.output.is_empty() {
+            return;
+        }
+        let text = self.st.translate.output.clone();
+        if self.copy(&text) {
+            self.st.translate.copied = true;
+            self.dirty |= topic::TRANSLATE;
+        }
+    }
+
+    fn translated(&mut self, seq: u64, res: std::result::Result<String, String>) {
+        if seq != self.st.translate.seq {
+            return;
+        }
+        self.st.translate.loading = false;
+        self.st.translate.copied = false;
+        match res {
+            Ok(text) => {
+                self.st.translate.output = text;
+                self.st.translate.error.clear();
+            }
+            Err(e) => {
+                self.st.translate.error = e;
+            }
+        }
+        self.dirty |= topic::TRANSLATE;
     }
 }
 
